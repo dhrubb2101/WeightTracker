@@ -12,13 +12,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { api } from "@/src/api";
 import { theme, DAY_LABELS } from "@/src/theme";
 import { mondayISO, todayDayIndex, useActiveSplit } from "@/src/hooks";
-import type { Exercise, WorkoutLog } from "@/src/types";
-
-type Row = {
-  exercise: Exercise;
-  weights: (number | null)[]; // length 7, Mon..Sun
-  diff: number; // this week best vs last week best
-};
+import type { WorkoutLog } from "@/src/types";
 
 export default function Progress() {
   const { split, loading } = useActiveSplit();
@@ -66,7 +60,7 @@ export default function Progress() {
       <View style={styles.header}>
         <Text style={styles.eyebrow}>WEEK OF {monday}</Text>
         <Text style={styles.title}>WEIGHT GRID</Text>
-        <Text style={styles.sub}>Top set per exercise · Mon → Sun</Text>
+        <Text style={styles.sub}>Top set kg per exercise · Mon → Sun</Text>
       </View>
       <ScrollView
         contentContainerStyle={{ paddingBottom: 40 }}
@@ -85,93 +79,102 @@ export default function Progress() {
         testID="progress-scroll"
       >
         {split.days.map((day) => {
-          const rows: Row[] = day.exercises.map((ex) => {
+          // Native day-of-week of the split day. Same index used everywhere.
+          const splitDayIdx = day.day_index;
+          // Build rows for each exercise
+          const rows = day.exercises.map((ex) => {
             const weights: (number | null)[] = Array(7).fill(null);
             thisLogs
               .filter((l) => l.exercise_id === ex.id)
               .forEach((l) => {
                 weights[l.day_of_week] = l.top_weight;
               });
-            const thisBest = Math.max(...weights.filter((w): w is number => w !== null), 0);
-            const lastBest = Math.max(
-              ...lastLogs.filter((l) => l.exercise_id === ex.id).map((l) => l.top_weight),
-              0
-            );
-            return { exercise: ex, weights, diff: thisBest - lastBest };
+            const thisVal = weights[splitDayIdx];
+            const lastVal =
+              lastLogs.find((l) => l.exercise_id === ex.id && l.day_of_week === splitDayIdx)
+                ?.top_weight ?? null;
+            return { ex, weights, thisVal, lastVal };
           });
-
           return (
-            <View key={day.id} style={styles.dayBlock}>
+            <View key={day.id} style={styles.dayCard}>
               <View style={styles.dayHead}>
-                <Text style={styles.dayLabel}>{DAY_LABELS[day.day_index]}</Text>
+                <Text style={styles.dayLabel}>{DAY_LABELS[splitDayIdx]}</Text>
                 <Text style={styles.dayTitle}>{day.title}</Text>
-              </View>
-
-              <View style={styles.gridHeaderRow}>
-                <View style={{ flex: 1 }} />
-                {DAY_LABELS.map((d, i) => (
-                  <Text
-                    key={d}
-                    style={[
-                      styles.gridHead,
-                      i === todayIdx && { color: theme.accent },
-                    ]}
-                  >
-                    {d[0]}
-                  </Text>
-                ))}
               </View>
 
               {rows.length === 0 && (
                 <Text style={styles.emptyText}>No exercises in this day.</Text>
               )}
 
-              {rows.map((row) => (
-                <View key={row.exercise.id} style={styles.row} testID={`progress-row-${row.exercise.id}`}>
-                  <View style={{ flex: 1, paddingRight: 8 }}>
-                    <Text style={styles.exName} numberOfLines={1}>
-                      {row.exercise.name}
-                    </Text>
+              {/* Day header row: exercise label area | M T W T F S S */}
+              {rows.length > 0 && (
+                <View style={styles.gridHeaderRow}>
+                  <View style={{ flex: 1 }} />
+                  {DAY_LABELS.map((d, i) => (
                     <Text
+                      key={d}
                       style={[
-                        styles.diff,
-                        {
-                          color:
-                            row.diff > 0
-                              ? theme.green
-                              : row.diff < 0
-                              ? theme.red
-                              : theme.yellow,
-                        },
+                        styles.gridHead,
+                        i === todayIdx && { color: theme.accent },
+                        i === splitDayIdx && { color: "#fff", fontWeight: "900" },
                       ]}
                     >
-                      {row.diff > 0 ? `▲ +${row.diff}kg` : row.diff < 0 ? `▼ ${row.diff}kg` : "● same"}
+                      {d[0]}
                     </Text>
-                  </View>
-                  {row.weights.map((w, i) => {
-                    const active = w !== null;
-                    return (
-                      <View
-                        key={i}
-                        style={[
-                          styles.cell,
-                          active && styles.cellActive,
-                          i === todayIdx && active && { borderColor: theme.accent },
-                        ]}
-                      >
-                        <Text
+                  ))}
+                </View>
+              )}
+
+              {rows.map(({ ex, weights, thisVal, lastVal }) => {
+                const diff =
+                  thisVal !== null && lastVal !== null ? thisVal - lastVal : null;
+                const diffColor =
+                  diff === null
+                    ? theme.textMuted
+                    : diff > 0
+                      ? theme.green
+                      : diff < 0
+                        ? theme.red
+                        : theme.yellow;
+                return (
+                  <View key={ex.id} style={styles.row} testID={`progress-row-${ex.id}`}>
+                    <View style={{ flex: 1, paddingRight: 6 }}>
+                      <Text style={styles.exName} numberOfLines={2}>
+                        {ex.name}
+                      </Text>
+                      {diff !== null && (
+                        <Text style={[styles.diff, { color: diffColor }]}>
+                          {diff > 0 ? `▲ +${diff}kg` : diff < 0 ? `▼ ${diff}kg` : "● same"}
+                        </Text>
+                      )}
+                    </View>
+                    {weights.map((w, i) => {
+                      const active = w !== null;
+                      const isSplitDay = i === splitDayIdx;
+                      return (
+                        <View
+                          key={i}
                           style={[
-                            styles.cellText,
-                            active && { color: "#fff", fontWeight: "800" },
+                            styles.cell,
+                            active && styles.cellActive,
+                            isSplitDay && !active && styles.cellSplitDay,
+                            isSplitDay && active && { borderColor: theme.accent },
                           ]}
                         >
-                          {active ? String(w) : ""}
-                        </Text>
-                      </View>
-                    );
-                  })}
-                </View>
-              ))}
+                          <Text
+                            style={[
+                              styles.cellText,
+                              active && styles.cellTextActive,
+                            ]}
+                          >
+                            {active ? String(w) : ""}
+                          </Text>
+                        </View>
+                      );
+                    })}
+                  </View>
+                );
+              })}
             </View>
           );
         })}
@@ -186,7 +189,7 @@ function isoMinusDays(iso: string, days: number) {
   return d.toISOString().slice(0, 10);
 }
 
-const CELL = 36;
+const CELL = 34;
 const styles = StyleSheet.create({
   center: { flex: 1, alignItems: "center", justifyContent: "center" },
   empty: { flex: 1, alignItems: "center", justifyContent: "center", backgroundColor: theme.bg },
@@ -203,7 +206,7 @@ const styles = StyleSheet.create({
   },
   sub: { color: theme.textDim, fontSize: 12, marginTop: 4 },
 
-  dayBlock: {
+  dayCard: {
     marginHorizontal: 14,
     marginBottom: 14,
     backgroundColor: theme.card,
@@ -214,7 +217,7 @@ const styles = StyleSheet.create({
   },
   dayHead: { marginBottom: 10 },
   dayLabel: { color: theme.accent, fontSize: 10, letterSpacing: 3, fontWeight: "800" },
-  dayTitle: { color: "#fff", fontSize: 14, fontWeight: "800", marginTop: 2 },
+  dayTitle: { color: "#fff", fontSize: 16, fontWeight: "800", marginTop: 2 },
 
   gridHeaderRow: {
     flexDirection: "row",
@@ -238,8 +241,8 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     gap: 3,
   },
-  exName: { color: "#fff", fontSize: 13, fontWeight: "600" },
-  diff: { fontSize: 10, marginTop: 2, fontWeight: "700", letterSpacing: 0.5 },
+  exName: { color: "#fff", fontSize: 12, fontWeight: "600" },
+  diff: { fontSize: 9, marginTop: 2, fontWeight: "700", letterSpacing: 0.5 },
   cell: {
     width: CELL,
     height: CELL,
@@ -251,8 +254,14 @@ const styles = StyleSheet.create({
     borderRadius: 4,
   },
   cellActive: {
-    backgroundColor: "rgba(0,122,255,0.18)",
+    backgroundColor: "rgba(0,122,255,0.2)",
     borderColor: theme.accent,
   },
+  cellSplitDay: {
+    backgroundColor: "rgba(255,255,255,0.06)",
+    borderColor: theme.borderStrong,
+    borderStyle: "dashed",
+  },
   cellText: { color: theme.textMuted, fontSize: 11 },
+  cellTextActive: { color: "#fff", fontWeight: "800" },
 });

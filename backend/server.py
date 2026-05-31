@@ -81,6 +81,17 @@ class LogCreate(BaseModel):
     sets: List[ExerciseSet]
 
 
+class BatchLogEntry(BaseModel):
+    exercise_id: str
+    exercise_name: str
+    weight: float
+
+
+class BatchLogRequest(BaseModel):
+    date: str
+    entries: List[BatchLogEntry]
+
+
 class SplitUpdate(BaseModel):
     name: Optional[str] = None
     days: List[SplitDay]
@@ -374,6 +385,47 @@ async def upsert_log(body: LogCreate):
 async def delete_log(log_id: str):
     await db.workout_logs.delete_one({"id": log_id})
     return {"ok": True}
+
+
+@api_router.post("/logs/batch")
+async def batch_upsert_logs(body: BatchLogRequest):
+    """Upsert one log per exercise for a given date. weight = top_weight, sets = [{weight, reps:0}]."""
+    doy = _day_index(body.date)
+    saved = []
+    for entry in body.entries:
+        if entry.weight <= 0:
+            # Treat 0 as "remove for that day"
+            await db.workout_logs.delete_one(
+                {"exercise_id": entry.exercise_id, "date": body.date}
+            )
+            continue
+        existing = await db.workout_logs.find_one(
+            {"exercise_id": entry.exercise_id, "date": body.date}, {"_id": 0}
+        )
+        if existing:
+            update = {
+                "top_weight": entry.weight,
+                "sets": [{"weight": entry.weight, "reps": 0}],
+                "exercise_name": entry.exercise_name,
+                "day_of_week": doy,
+            }
+            await db.workout_logs.update_one({"id": existing["id"]}, {"$set": update})
+            existing.update(update)
+            saved.append(existing)
+        else:
+            log = WorkoutLog(
+                exercise_id=entry.exercise_id,
+                exercise_name=entry.exercise_name,
+                date=body.date,
+                day_of_week=doy,
+                sets=[ExerciseSet(weight=entry.weight, reps=0)],
+                top_weight=entry.weight,
+            )
+            payload = log.dict()
+            payload["created_at"] = payload["created_at"].isoformat()
+            await db.workout_logs.insert_one(payload.copy())
+            saved.append(_strip_mongo(payload))
+    return {"saved": saved, "date": body.date}
 
 
 @api_router.get("/logs/week")

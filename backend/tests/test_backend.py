@@ -287,3 +287,155 @@ def test_cleanup_seed_logs(api_client, base_url):
     for lg in r.json().get("logs", []):
         if lg.get("exercise_id") == EXERCISE_ID:
             api_client.delete(f"{base_url}/api/logs/{lg['id']}")
+
+
+# ------------------------- Batch logs endpoint -------------------------
+
+BATCH_DATE = "2026-01-12"  # Monday
+BATCH_EX_A = "test-batch-ex-a"
+BATCH_EX_B = "test-batch-ex-b"
+BATCH_EX_C = "test-batch-ex-c"
+
+
+def _week_logs_for(api_client, base_url, date, exercise_ids):
+    r = api_client.get(f"{base_url}/api/logs/week", params={"week_start": date})
+    assert r.status_code == 200
+    return [lg for lg in r.json().get("logs", []) if lg.get("exercise_id") in exercise_ids]
+
+
+def test_batch_logs_cleanup_pre(api_client, base_url):
+    """Pre-clean any leftover logs for batch test exercises."""
+    for wk in [BATCH_DATE, "2025-12-29", "2026-01-05"]:
+        r = api_client.get(f"{base_url}/api/logs/week", params={"week_start": wk})
+        for lg in r.json().get("logs", []):
+            if lg.get("exercise_id") in {BATCH_EX_A, BATCH_EX_B, BATCH_EX_C}:
+                api_client.delete(f"{base_url}/api/logs/{lg['id']}")
+
+
+def test_batch_logs_create(api_client, base_url):
+    """POST /api/logs/batch creates new logs with top_weight=weight and sets=[{weight,reps:0}]."""
+    body = {
+        "date": BATCH_DATE,
+        "entries": [
+            {"exercise_id": BATCH_EX_A, "exercise_name": "TEST_Batch Squat", "weight": 100.0},
+            {"exercise_id": BATCH_EX_B, "exercise_name": "TEST_Batch Bench", "weight": 80.0},
+        ],
+    }
+    r = api_client.post(f"{base_url}/api/logs/batch", json=body, timeout=30)
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["date"] == BATCH_DATE
+    assert isinstance(data.get("saved"), list)
+    assert len(data["saved"]) == 2
+    for lg in data["saved"]:
+        assert lg["date"] == BATCH_DATE
+        assert lg["day_of_week"] == 0  # Monday
+        assert "_id" not in lg
+        assert len(lg["sets"]) == 1
+        assert lg["sets"][0]["reps"] == 0
+        assert lg["sets"][0]["weight"] == lg["top_weight"]
+        if lg["exercise_id"] == BATCH_EX_A:
+            assert lg["top_weight"] == 100.0
+        elif lg["exercise_id"] == BATCH_EX_B:
+            assert lg["top_weight"] == 80.0
+
+    # Verify persistence via GET /api/logs/week
+    persisted = _week_logs_for(api_client, base_url, BATCH_DATE, {BATCH_EX_A, BATCH_EX_B})
+    assert len(persisted) == 2
+    weights = {lg["exercise_id"]: lg["top_weight"] for lg in persisted}
+    assert weights[BATCH_EX_A] == 100.0
+    assert weights[BATCH_EX_B] == 80.0
+
+
+def test_batch_logs_update_no_duplicate(api_client, base_url):
+    """Second batch call for same exercise+date should UPDATE existing log (not duplicate)."""
+    body = {
+        "date": BATCH_DATE,
+        "entries": [
+            {"exercise_id": BATCH_EX_A, "exercise_name": "TEST_Batch Squat", "weight": 110.0},
+            {"exercise_id": BATCH_EX_B, "exercise_name": "TEST_Batch Bench", "weight": 82.5},
+        ],
+    }
+    r = api_client.post(f"{base_url}/api/logs/batch", json=body, timeout=30)
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert len(data["saved"]) == 2
+
+    # Verify via GET /api/logs/week - still only 1 entry per exercise
+    persisted = _week_logs_for(api_client, base_url, BATCH_DATE, {BATCH_EX_A, BATCH_EX_B})
+    assert len(persisted) == 2, f"Expected 2 logs (no duplicates), got {len(persisted)}"
+    weights = {lg["exercise_id"]: lg["top_weight"] for lg in persisted}
+    assert weights[BATCH_EX_A] == 110.0, "top_weight should update to 110"
+    assert weights[BATCH_EX_B] == 82.5, "top_weight should update to 82.5"
+    # Verify single set with reps=0
+    for lg in persisted:
+        assert len(lg["sets"]) == 1
+        assert lg["sets"][0]["reps"] == 0
+
+
+def test_batch_logs_weight_zero_deletes(api_client, base_url):
+    """weight=0 for an existing exercise+date should DELETE that log."""
+    # First confirm BATCH_EX_A exists for BATCH_DATE
+    pre = _week_logs_for(api_client, base_url, BATCH_DATE, {BATCH_EX_A})
+    assert len(pre) == 1
+
+    body = {
+        "date": BATCH_DATE,
+        "entries": [
+            {"exercise_id": BATCH_EX_A, "exercise_name": "TEST_Batch Squat", "weight": 0.0},
+        ],
+    }
+    r = api_client.post(f"{base_url}/api/logs/batch", json=body, timeout=30)
+    assert r.status_code == 200, r.text
+    data = r.json()
+    # Deleted entries should not appear in saved
+    assert data["saved"] == [] or all(lg["exercise_id"] != BATCH_EX_A for lg in data["saved"])
+
+    # Verify deletion via GET /api/logs/week
+    post = _week_logs_for(api_client, base_url, BATCH_DATE, {BATCH_EX_A})
+    assert len(post) == 0, "weight=0 should delete the log"
+
+    # BATCH_EX_B should still exist (untouched)
+    other = _week_logs_for(api_client, base_url, BATCH_DATE, {BATCH_EX_B})
+    assert len(other) == 1
+
+
+def test_batch_logs_mixed_create_update_delete(api_client, base_url):
+    """A single batch call can mix new creates, updates, and zero-weight deletes."""
+    body = {
+        "date": BATCH_DATE,
+        "entries": [
+            # New exercise C - create
+            {"exercise_id": BATCH_EX_C, "exercise_name": "TEST_Batch Deadlift", "weight": 140.0},
+            # Existing exercise B - update
+            {"exercise_id": BATCH_EX_B, "exercise_name": "TEST_Batch Bench", "weight": 85.0},
+            # Existing exercise A already deleted (re-create now)
+            {"exercise_id": BATCH_EX_A, "exercise_name": "TEST_Batch Squat", "weight": 105.0},
+        ],
+    }
+    r = api_client.post(f"{base_url}/api/logs/batch", json=body, timeout=30)
+    assert r.status_code == 200, r.text
+
+    persisted = _week_logs_for(api_client, base_url, BATCH_DATE, {BATCH_EX_A, BATCH_EX_B, BATCH_EX_C})
+    weights = {lg["exercise_id"]: lg["top_weight"] for lg in persisted}
+    assert weights == {BATCH_EX_A: 105.0, BATCH_EX_B: 85.0, BATCH_EX_C: 140.0}
+
+
+def test_batch_logs_empty_entries(api_client, base_url):
+    """Empty entries list should be a no-op and return 200."""
+    r = api_client.post(f"{base_url}/api/logs/batch", json={"date": BATCH_DATE, "entries": []}, timeout=30)
+    assert r.status_code == 200
+    data = r.json()
+    assert data["saved"] == []
+    assert data["date"] == BATCH_DATE
+
+
+def test_batch_logs_cleanup_post(api_client, base_url):
+    """Cleanup all batch test logs."""
+    r = api_client.get(f"{base_url}/api/logs/week", params={"week_start": BATCH_DATE})
+    for lg in r.json().get("logs", []):
+        if lg.get("exercise_id") in {BATCH_EX_A, BATCH_EX_B, BATCH_EX_C}:
+            api_client.delete(f"{base_url}/api/logs/{lg['id']}")
+    # Verify cleanup
+    leftover = _week_logs_for(api_client, base_url, BATCH_DATE, {BATCH_EX_A, BATCH_EX_B, BATCH_EX_C})
+    assert leftover == []
