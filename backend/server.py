@@ -381,6 +381,13 @@ async def upsert_log(body: LogCreate):
     return _strip_mongo(payload)
 
 
+@api_router.delete("/exercise/{exercise_id}/logs")
+async def delete_exercise_logs(exercise_id: str):
+    """Delete all workout logs for a given exercise (used when removing the exercise from the split)."""
+    res = await db.workout_logs.delete_many({"exercise_id": exercise_id})
+    return {"deleted_count": res.deleted_count, "exercise_id": exercise_id}
+
+
 @api_router.delete("/logs/{log_id}")
 async def delete_log(log_id: str):
     await db.workout_logs.delete_one({"id": log_id})
