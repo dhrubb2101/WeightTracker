@@ -1,7 +1,6 @@
 import { useState } from "react";
 import {
   ActivityIndicator,
-  ImageBackground,
   ScrollView,
   StyleSheet,
   Text,
@@ -9,15 +8,12 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { Ionicons } from "@expo/vector-icons";
 
 import { api } from "@/src/api";
-import { theme, STATUS_LABEL, statusColor } from "@/src/theme";
+import { theme, STATUS_LABEL, DAY_LABELS, statusColor } from "@/src/theme";
 import { mondayISO } from "@/src/hooks";
 import type { WeeklySummary } from "@/src/types";
-
-const SUMMARY_BG =
-  "https://static.prod-images.emergentagent.com/jobs/8236cf38-0027-4f69-91b7-4af674a49846/images/ef92f5d6b5cee7cadf620d337ab4cb9d970f9daab2f2c8086d6dd791cae36d7b.png";
+import { IconSparkle } from "@/src/icons";
 
 export default function Summary() {
   const [data, setData] = useState<WeeklySummary | null>(null);
@@ -37,28 +33,28 @@ export default function Summary() {
     }
   };
 
-  const overallStatus = data?.overall_status;
-  const overallColor = statusColor(overallStatus);
+  const overallColor = statusColor(data?.overall_status);
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: theme.bg }} edges={["top"]}>
       <View style={styles.header}>
-        <Text style={styles.eyebrow}>AI POWERED</Text>
+        <Text style={styles.eyebrow}>AI POWERED · CLAUDE 4.5</Text>
         <Text style={styles.title}>WEEKLY SUMMARY</Text>
         <Text style={styles.sub}>Week of {mondayISO()}</Text>
       </View>
 
       <ScrollView
-        contentContainerStyle={{ padding: 18, paddingBottom: 40 }}
+        contentContainerStyle={{ padding: 16, paddingBottom: 40 }}
         showsVerticalScrollIndicator={false}
         testID="summary-scroll"
       >
         {!data && !loading && (
           <View style={styles.emptyCard}>
-            <Ionicons name="sparkles" size={32} color={theme.accent} />
+            <IconSparkle color={theme.accent} size={32} />
             <Text style={styles.emptyTitle}>Get this week's progress report</Text>
             <Text style={styles.emptyBody}>
-              Claude AI will compare every exercise to last week and grade your progress.
+              Claude AI will walk through your split day-by-day and grade every exercise
+              against last week — with recommendations.
             </Text>
             <TouchableOpacity
               testID="gen-summary-btn"
@@ -66,7 +62,7 @@ export default function Summary() {
               onPress={generate}
               activeOpacity={0.85}
             >
-              <Ionicons name="sparkles" size={16} color="#fff" />
+              <IconSparkle color="#fff" size={16} />
               <Text style={styles.primaryBtnText}>GENERATE SUMMARY</Text>
             </TouchableOpacity>
           </View>
@@ -76,13 +72,14 @@ export default function Summary() {
           <View style={styles.emptyCard}>
             <ActivityIndicator color={theme.accent} size="large" />
             <Text style={styles.emptyTitle}>Crunching your numbers…</Text>
+            <Text style={styles.emptyBody}>Going day-by-day across your split.</Text>
           </View>
         )}
 
         {error && (
           <View style={[styles.emptyCard, { borderColor: theme.red }]}>
-            <Ionicons name="alert-circle" size={28} color={theme.red} />
-            <Text style={[styles.emptyTitle, { color: theme.red }]}>{error}</Text>
+            <Text style={[styles.emptyTitle, { color: theme.red }]}>Error</Text>
+            <Text style={styles.emptyBody}>{error}</Text>
             <TouchableOpacity style={styles.primaryBtn} onPress={generate}>
               <Text style={styles.primaryBtnText}>RETRY</Text>
             </TouchableOpacity>
@@ -91,57 +88,106 @@ export default function Summary() {
 
         {data && (
           <>
-            <ImageBackground
-              source={{ uri: SUMMARY_BG }}
-              style={styles.overallCard}
-              imageStyle={{ opacity: 0.15, borderRadius: 10 }}
-            >
-              <View style={[styles.statusPill, { backgroundColor: overallColor.bg, borderColor: overallColor.fg }]}>
+            {/* Muscle groups card */}
+            <View style={styles.musclesCard}>
+              <Text style={styles.sectionEyebrow}>FOCUS</Text>
+              <Text style={styles.musclesTitle}>MUSCLES THIS SPLIT HITS</Text>
+              {!!data.muscle_groups?.length && (
+                <View style={styles.muscleChipRow}>
+                  {data.muscle_groups.map((m) => (
+                    <View key={m} style={styles.muscleChip}>
+                      <Text style={styles.muscleChipText}>{m.toUpperCase()}</Text>
+                    </View>
+                  ))}
+                </View>
+              )}
+              {data.muscle_groups_summary ? (
+                <Text style={styles.musclesBody}>{data.muscle_groups_summary}</Text>
+              ) : null}
+            </View>
+
+            {/* Overall verdict */}
+            <View style={styles.overallCard}>
+              <View
+                style={[
+                  styles.statusPill,
+                  { backgroundColor: overallColor.bg, borderColor: overallColor.fg },
+                ]}
+              >
                 <View style={[styles.statusDot, { backgroundColor: overallColor.fg }]} />
                 <Text style={[styles.statusText, { color: overallColor.fg }]}>
-                  {STATUS_LABEL[overallStatus || "slow_progress"]}
+                  {STATUS_LABEL[data.overall_status || "slow_progress"]}
                 </Text>
               </View>
               <Text style={styles.overallTitle}>THIS WEEK</Text>
               <Text style={styles.overallBody}>{data.overall_summary}</Text>
-              <TouchableOpacity onPress={generate} style={styles.refreshBtn}>
-                <Ionicons name="refresh" size={14} color={theme.textDim} />
-                <Text style={styles.refreshText}>REGENERATE</Text>
+              <TouchableOpacity onPress={generate} style={styles.refreshBtn} testID="summary-refresh">
+                <Text style={styles.refreshText}>↻ REGENERATE</Text>
               </TouchableOpacity>
-            </ImageBackground>
+            </View>
 
-            <Text style={styles.sectionTitle}>EXERCISE BREAKDOWN</Text>
-            {data.exercises.length === 0 && (
-              <Text style={styles.emptyBody}>No logged exercises yet.</Text>
+            {/* Day-by-day */}
+            <Text style={styles.sectionTitle}>DAY-BY-DAY BREAKDOWN</Text>
+
+            {(!data.days || data.days.length === 0) && (
+              <Text style={styles.emptyBody}>No training days analyzed yet.</Text>
             )}
-            {data.exercises.map((ex, i) => {
-              const c = statusColor(ex.status);
-              return (
-                <View key={`${ex.name}-${i}`} style={styles.exCard} testID={`summary-ex-${i}`}>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.exName}>{ex.name}</Text>
-                    {ex.note ? <Text style={styles.exNote}>{ex.note}</Text> : null}
-                    <View style={styles.statRow}>
-                      {ex.last_week !== undefined && (
-                        <Text style={styles.statLabel}>
-                          LAST <Text style={styles.statVal}>{ex.last_week}kg</Text>
-                        </Text>
-                      )}
-                      {ex.this_week !== undefined && (
-                        <Text style={styles.statLabel}>
-                          THIS <Text style={[styles.statVal, { color: c.fg }]}>{ex.this_week}kg</Text>
-                        </Text>
-                      )}
-                    </View>
-                  </View>
-                  <View style={[styles.exPill, { backgroundColor: c.bg, borderColor: c.fg }]}>
-                    <Text style={[styles.exPillText, { color: c.fg }]}>
-                      {STATUS_LABEL[ex.status] || ex.status}
+
+            {data.days?.map((d, di) => (
+              <View key={`${d.day_index}-${di}`} style={styles.dayCard} testID={`summary-day-${d.day_index}`}>
+                <View style={styles.dayHead}>
+                  <Text style={styles.dayLabel}>{DAY_LABELS[d.day_index]}</Text>
+                  <Text style={styles.dayTitle}>{d.day_title}</Text>
+                  {!!d.muscles_focused?.length && (
+                    <Text style={styles.dayMuscles}>
+                      {d.muscles_focused.join(" · ").toUpperCase()}
                     </Text>
-                  </View>
+                  )}
                 </View>
-              );
-            })}
+
+                {d.exercises.map((ex, i) => {
+                  const c = statusColor(ex.status);
+                  return (
+                    <View key={`${ex.name}-${i}`} style={styles.exCard}>
+                      <View style={styles.exTop}>
+                        <Text style={styles.exName}>{ex.name}</Text>
+                        <View style={[styles.exPill, { backgroundColor: c.bg, borderColor: c.fg }]}>
+                          <Text style={[styles.exPillText, { color: c.fg }]}>
+                            {STATUS_LABEL[ex.status] || ex.status?.toUpperCase()}
+                          </Text>
+                        </View>
+                      </View>
+                      <View style={styles.statRow}>
+                        {ex.last_week !== undefined && (
+                          <Text style={styles.statLabel}>
+                            LAST <Text style={styles.statVal}>{ex.last_week}kg</Text>
+                          </Text>
+                        )}
+                        {ex.this_week !== undefined && (
+                          <Text style={styles.statLabel}>
+                            THIS <Text style={[styles.statVal, { color: c.fg }]}>{ex.this_week}kg</Text>
+                          </Text>
+                        )}
+                      </View>
+                      {ex.note ? <Text style={styles.exNote}>{ex.note}</Text> : null}
+                      {ex.recommendation ? (
+                        <View style={styles.recBox}>
+                          <Text style={styles.recLabel}>RECOMMENDED NEXT</Text>
+                          <Text style={styles.recBody}>{ex.recommendation}</Text>
+                        </View>
+                      ) : null}
+                    </View>
+                  );
+                })}
+
+                {d.day_conclusion ? (
+                  <View style={styles.dayConclusion}>
+                    <Text style={styles.dayConclusionLabel}>COACH'S TAKE</Text>
+                    <Text style={styles.dayConclusionBody}>{d.day_conclusion}</Text>
+                  </View>
+                ) : null}
+              </View>
+            ))}
           </>
         )}
       </ScrollView>
@@ -185,14 +231,38 @@ const styles = StyleSheet.create({
   },
   primaryBtnText: { color: "#fff", letterSpacing: 2, fontWeight: "800", fontSize: 13 },
 
+  // Muscles
+  musclesCard: {
+    backgroundColor: theme.card,
+    borderWidth: 1,
+    borderColor: theme.border,
+    borderRadius: 10,
+    padding: 18,
+    marginBottom: 12,
+  },
+  sectionEyebrow: { color: theme.accent, letterSpacing: 3, fontSize: 10, fontWeight: "800" },
+  musclesTitle: { color: "#fff", fontSize: 17, fontWeight: "900", marginTop: 4 },
+  muscleChipRow: { flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 12 },
+  muscleChip: {
+    backgroundColor: "rgba(0,122,255,0.12)",
+    borderWidth: 1,
+    borderColor: theme.accent,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 4,
+  },
+  muscleChipText: { color: theme.accent, fontSize: 10, fontWeight: "800", letterSpacing: 1.2 },
+  musclesBody: { color: theme.textDim, fontSize: 13, lineHeight: 19, marginTop: 12 },
+
+  // Overall
   overallCard: {
     borderRadius: 10,
     backgroundColor: theme.card,
     borderWidth: 1,
     borderColor: theme.border,
-    padding: 22,
-    overflow: "hidden",
+    padding: 20,
     gap: 10,
+    marginBottom: 14,
   },
   statusPill: {
     flexDirection: "row",
@@ -206,52 +276,69 @@ const styles = StyleSheet.create({
   },
   statusDot: { width: 6, height: 6, borderRadius: 3 },
   statusText: { fontSize: 10, fontWeight: "800", letterSpacing: 2 },
-  overallTitle: {
-    color: "#fff",
-    fontSize: 32,
-    fontWeight: "900",
-    letterSpacing: -0.5,
-    marginTop: 4,
-  },
+  overallTitle: { color: "#fff", fontSize: 24, fontWeight: "900", letterSpacing: -0.4 },
   overallBody: { color: theme.textDim, fontSize: 14, lineHeight: 22 },
-  refreshBtn: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-    alignSelf: "flex-start",
-    marginTop: 10,
-  },
-  refreshText: { color: theme.textDim, fontSize: 10, letterSpacing: 2, fontWeight: "700" },
+  refreshBtn: { alignSelf: "flex-start", marginTop: 6 },
+  refreshText: { color: theme.textDim, fontSize: 10, letterSpacing: 2, fontWeight: "800" },
 
+  // Day card
   sectionTitle: {
     color: theme.textDim,
     letterSpacing: 3,
     fontSize: 11,
     fontWeight: "800",
-    marginTop: 24,
+    marginTop: 14,
     marginBottom: 10,
   },
-  exCard: {
-    flexDirection: "row",
-    alignItems: "center",
+  dayCard: {
     backgroundColor: theme.card,
     borderWidth: 1,
     borderColor: theme.border,
-    padding: 14,
-    borderRadius: 8,
-    marginBottom: 10,
-    gap: 10,
+    borderRadius: 10,
+    padding: 16,
+    marginBottom: 14,
   },
-  exName: { color: "#fff", fontSize: 15, fontWeight: "700" },
-  exNote: { color: theme.textDim, fontSize: 12, marginTop: 4, lineHeight: 18 },
+  dayHead: { marginBottom: 12 },
+  dayLabel: { color: theme.accent, letterSpacing: 3, fontSize: 10, fontWeight: "800" },
+  dayTitle: { color: "#fff", fontSize: 17, fontWeight: "900", marginTop: 3 },
+  dayMuscles: { color: theme.textMuted, fontSize: 10, marginTop: 6, letterSpacing: 1.5, fontWeight: "700" },
+
+  exCard: {
+    backgroundColor: theme.card2,
+    borderWidth: 1,
+    borderColor: theme.border,
+    borderRadius: 8,
+    padding: 12,
+    marginBottom: 8,
+  },
+  exTop: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
+  exName: { color: "#fff", fontSize: 14, fontWeight: "700", flex: 1 },
+  exPill: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 3, borderWidth: 1 },
+  exPillText: { fontSize: 9, fontWeight: "800", letterSpacing: 1.4 },
   statRow: { flexDirection: "row", gap: 14, marginTop: 8 },
   statLabel: { color: theme.textMuted, fontSize: 10, letterSpacing: 1.5, fontWeight: "700" },
   statVal: { color: "#fff", fontSize: 13, fontWeight: "800", letterSpacing: 0 },
-  exPill: {
-    paddingHorizontal: 10,
-    paddingVertical: 5,
+  exNote: { color: theme.textDim, fontSize: 12, marginTop: 8, lineHeight: 18 },
+
+  recBox: {
+    marginTop: 10,
+    padding: 10,
+    backgroundColor: "rgba(0,122,255,0.08)",
+    borderLeftWidth: 3,
+    borderLeftColor: theme.accent,
     borderRadius: 4,
-    borderWidth: 1,
   },
-  exPillText: { fontSize: 9, fontWeight: "800", letterSpacing: 1.5 },
+  recLabel: { color: theme.accent, fontSize: 9, fontWeight: "800", letterSpacing: 1.8 },
+  recBody: { color: "#fff", fontSize: 13, marginTop: 4, lineHeight: 19 },
+
+  dayConclusion: {
+    marginTop: 8,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: theme.borderStrong,
+    borderRadius: 6,
+    backgroundColor: "rgba(255,255,255,0.03)",
+  },
+  dayConclusionLabel: { color: theme.textMuted, fontSize: 9, fontWeight: "800", letterSpacing: 2 },
+  dayConclusionBody: { color: "#fff", fontSize: 13, marginTop: 4, lineHeight: 19 },
 });

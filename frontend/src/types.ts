@@ -36,13 +36,22 @@ export type WorkoutLog = {
 
 export type WeeklySummary = {
   week_start: string;
+  muscle_groups: string[];
+  muscle_groups_summary: string;
   overall_status: "consistent_increment" | "slow_progress" | "lacking";
   overall_summary: string;
-  exercises: {
-    name: string;
-    status: string;
-    this_week?: number;
-    last_week?: number;
-    note?: string;
+  days: {
+    day_index: number;
+    day_title: string;
+    muscles_focused: string[];
+    exercises: {
+      name: string;
+      status: string;
+      this_week?: number;
+      last_week?: number;
+      note?: string;
+      recommendation?: string;
+    }[];
+    day_conclusion: string;
   }[];
 };

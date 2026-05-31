@@ -13,9 +13,7 @@ import {
   TouchableOpacity,
   View,
 } from "react-native";
-import { useRouter } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { Ionicons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
 import * as DocumentPicker from "expo-document-picker";
 import {
@@ -31,18 +29,18 @@ import { api } from "@/src/api";
 import { theme, DAY_LABELS } from "@/src/theme";
 import { todayDayIndex, todayISO, useActiveSplit } from "@/src/hooks";
 import type { Exercise, Split, SplitDay, WorkoutLog } from "@/src/types";
+import { IconMinusCircle, IconDocument, IconEdit, IconMic, IconSparkle, IconSwap } from "@/src/icons";
 
-type LogMap = Record<string, WorkoutLog>; // exercise_id -> log for today
+type LogMap = Record<string, WorkoutLog>;
 
 export default function SplitScreen() {
-  const router = useRouter();
   const [refresh, setRefresh] = useState(0);
-  const { split, loading, reload } = useActiveSplit(refresh);
+  const { split, loading } = useActiveSplit(refresh);
   const [todayLogs, setTodayLogs] = useState<LogMap>({});
-  // Staged weights per day card: { dayId: { exerciseId: "12.5" } }
   const [staged, setStaged] = useState<Record<string, Record<string, string>>>({});
   const [savingDayId, setSavingDayId] = useState<string | null>(null);
   const [searchOpen, setSearchOpen] = useState<{ day: SplitDay } | null>(null);
+  const [editOpen, setEditOpen] = useState<{ day: SplitDay; ex: Exercise } | null>(null);
   const [reimportOpen, setReimportOpen] = useState(false);
 
   const todayIdx = todayDayIndex();
@@ -109,12 +107,17 @@ export default function SplitScreen() {
     updateSplit(newDays);
   };
 
-  const setStagedWeight = (dayId: string, exId: string, v: string) => {
-    setStaged((s) => ({
-      ...s,
-      [dayId]: { ...(s[dayId] || {}), [exId]: v },
-    }));
+  const handleEditExercise = (day: SplitDay, updated: Exercise) => {
+    const newDays = split.days.map((d) =>
+      d.id === day.id
+        ? { ...d, exercises: d.exercises.map((e) => (e.id === updated.id ? updated : e)) }
+        : d
+    );
+    updateSplit(newDays);
   };
+
+  const setStagedWeight = (dayId: string, exId: string, v: string) =>
+    setStaged((s) => ({ ...s, [dayId]: { ...(s[dayId] || {}), [exId]: v } }));
 
   const submitDay = async (day: SplitDay) => {
     const dayStaged = staged[day.id] || {};
@@ -122,7 +125,6 @@ export default function SplitScreen() {
       .map((ex) => {
         const raw = dayStaged[ex.id];
         const fromLog = todayLogs[ex.id]?.top_weight;
-        // Use staged if defined; otherwise keep existing log value
         const weight =
           raw !== undefined && raw !== ""
             ? parseFloat(raw)
@@ -135,21 +137,16 @@ export default function SplitScreen() {
           weight: isNaN(weight) ? 0 : weight,
         };
       })
-      .filter((e) =>
-        // Only include entries the user touched OR existing entries (so the batch is meaningful)
-        dayStaged[e.exercise_id] !== undefined || todayLogs[e.exercise_id]
-      );
+      .filter((e) => dayStaged[e.exercise_id] !== undefined || todayLogs[e.exercise_id]);
 
     if (entries.length === 0) {
       Alert.alert("Nothing to save", "Enter at least one weight first.");
       return;
     }
-
     try {
       setSavingDayId(day.id);
       await api.post("/logs/batch", { date: dateStr, entries });
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      // Clear staged for this day
       setStaged((s) => ({ ...s, [day.id]: {} }));
       await loadTodayLogs();
     } catch (e: any) {
@@ -175,8 +172,8 @@ export default function SplitScreen() {
           onPress={() => setReimportOpen(true)}
           style={styles.reimportBtn}
         >
-          <Ionicons name="swap-horizontal" size={14} color={theme.accent} />
-          <Text style={styles.reimportText}>RE-IMPORT</Text>
+          <IconSwap color={theme.accent} size={14} />
+          <Text style={styles.reimportText}>IMPORT SPLIT</Text>
         </TouchableOpacity>
       </View>
 
@@ -195,11 +192,16 @@ export default function SplitScreen() {
             staged={staged[day.id] || {}}
             onStagedChange={(exId, v) => setStagedWeight(day.id, exId, v)}
             onAdd={() => setSearchOpen({ day })}
-            onDelete={(exId) =>
-              Alert.alert("Delete exercise?", "This removes it from your split.", [
-                { text: "Cancel", style: "cancel" },
-                { text: "Delete", style: "destructive", onPress: () => handleDeleteExercise(day, exId) },
-              ])
+            onEditTap={(ex) => setEditOpen({ day, ex })}
+            onDelete={(exId, exName) =>
+              Alert.alert(
+                "Delete exercise?",
+                `Remove "${exName}" from your split?`,
+                [
+                  { text: "Cancel", style: "cancel" },
+                  { text: "Delete", style: "destructive", onPress: () => handleDeleteExercise(day, exId) },
+                ]
+              )
             }
             onSubmit={() => submitDay(day)}
             saving={savingDayId === day.id}
@@ -214,6 +216,17 @@ export default function SplitScreen() {
           onPick={(name) => {
             handleAddExercise(searchOpen.day, name);
             setSearchOpen(null);
+          }}
+        />
+      )}
+
+      {editOpen && (
+        <EditExerciseModal
+          ex={editOpen.ex}
+          onClose={() => setEditOpen(null)}
+          onSave={(updated) => {
+            handleEditExercise(editOpen.day, updated);
+            setEditOpen(null);
           }}
         />
       )}
@@ -247,6 +260,7 @@ function DayCard({
   staged,
   onStagedChange,
   onAdd,
+  onEditTap,
   onDelete,
   onSubmit,
   saving,
@@ -257,12 +271,13 @@ function DayCard({
   staged: Record<string, string>;
   onStagedChange: (exId: string, v: string) => void;
   onAdd: () => void;
-  onDelete: (id: string) => void;
+  onEditTap: (ex: Exercise) => void;
+  onDelete: (id: string, name: string) => void;
   onSubmit: () => void;
   saving: boolean;
 }) {
-  // Dirty if any input was edited
   const dirty = Object.keys(staged).some((k) => staged[k] !== undefined);
+
   return (
     <View style={[styles.dayCard, isToday && styles.dayCardToday]} testID={`day-card-${day.day_index}`}>
       <View style={styles.dayHead}>
@@ -290,10 +305,20 @@ function DayCard({
         const displayVal = stagedVal !== undefined ? stagedVal : placeholderVal;
         return (
           <View key={ex.id} style={styles.exRow}>
-            <View style={{ flex: 1, paddingRight: 8 }}>
-              <Text style={styles.exName} numberOfLines={2}>{ex.name}</Text>
+            <TouchableOpacity
+              testID={`ex-tap-${ex.id}`}
+              activeOpacity={0.7}
+              onPress={() => onEditTap(ex)}
+              style={{ flex: 1, paddingRight: 8 }}
+            >
+              <View style={styles.exNameRow}>
+                <Text style={styles.exName} numberOfLines={2}>{ex.name}</Text>
+                <View style={styles.editHint}>
+                  <IconEdit color={theme.textMuted} size={11} />
+                </View>
+              </View>
               <Text style={styles.exMeta}>{ex.sets} × {ex.reps}</Text>
-            </View>
+            </TouchableOpacity>
             <View style={styles.kgInputWrap}>
               <TextInput
                 testID={`weight-input-${ex.id}`}
@@ -309,11 +334,12 @@ function DayCard({
             </View>
             <TouchableOpacity
               testID={`delete-${ex.id}`}
-              onPress={() => onDelete(ex.id)}
-              activeOpacity={0.7}
-              style={styles.delBtn}
+              onPress={() => onDelete(ex.id, ex.name)}
+              activeOpacity={0.6}
+              hitSlop={8}
+              accessibilityLabel="Remove exercise"
             >
-              <Text style={styles.delBtnText}>✕</Text>
+              <IconMinusCircle size={30} />
             </TouchableOpacity>
           </View>
         );
@@ -328,42 +354,113 @@ function DayCard({
         <Text style={styles.addExerciseText}>+ ADD EXERCISE</Text>
       </TouchableOpacity>
 
-      {isToday && day.exercises.length > 0 && (
+      {day.exercises.length > 0 && (
         <TouchableOpacity
           testID={`submit-day-${day.day_index}`}
           onPress={onSubmit}
           activeOpacity={0.85}
-          disabled={saving || !dirty}
+          disabled={saving || (!dirty && !isToday)}
           style={[
             styles.submitBtn,
-            (saving || !dirty) && { opacity: 0.5 },
+            (saving || (!dirty && !isToday)) && { opacity: 0.5 },
           ]}
         >
           {saving ? (
             <ActivityIndicator color="#fff" />
           ) : (
             <Text style={styles.submitBtnText}>
-              SUBMIT {DAY_LABELS[day.day_index]} WORKOUT
+              {isToday
+                ? `SUBMIT ${DAY_LABELS[day.day_index]} WORKOUT`
+                : "SUBMIT AS TODAY'S WORKOUT"}
             </Text>
           )}
         </TouchableOpacity>
       )}
-      {!isToday && day.exercises.length > 0 && dirty && (
-        <TouchableOpacity
-          testID={`submit-day-${day.day_index}`}
-          onPress={onSubmit}
-          activeOpacity={0.85}
-          disabled={saving}
-          style={[styles.submitBtn, saving && { opacity: 0.5 }]}
-        >
-          {saving ? (
-            <ActivityIndicator color="#fff" />
-          ) : (
-            <Text style={styles.submitBtnText}>SUBMIT AS TODAY'S WORKOUT</Text>
-          )}
-        </TouchableOpacity>
-      )}
     </View>
+  );
+}
+
+// ---------- Edit Modal (sets + reps + name) ----------
+
+function EditExerciseModal({
+  ex,
+  onClose,
+  onSave,
+}: {
+  ex: Exercise;
+  onClose: () => void;
+  onSave: (ex: Exercise) => void;
+}) {
+  const [name, setName] = useState(ex.name);
+  const [sets, setSets] = useState(String(ex.sets));
+  const [reps, setReps] = useState(ex.reps);
+
+  return (
+    <Modal visible animationType="slide" transparent onRequestClose={onClose}>
+      <View style={styles.sheetBackdrop}>
+        <View style={styles.sheet}>
+          <View style={styles.sheetHead}>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.sheetEyebrow}>EDIT EXERCISE</Text>
+              <Text style={styles.sheetTitle} numberOfLines={1}>{ex.name.toUpperCase()}</Text>
+            </View>
+            <Pressable onPress={onClose} testID="edit-close" hitSlop={12}>
+              <Text style={styles.closeChar}>✕</Text>
+            </Pressable>
+          </View>
+          <KeyboardAwareScrollView bottomOffset={20}>
+            <Text style={styles.fieldLabel}>NAME</Text>
+            <TextInput
+              testID="edit-name"
+              value={name}
+              onChangeText={setName}
+              style={styles.fieldInput}
+              placeholderTextColor={theme.textMuted}
+            />
+            <View style={{ flexDirection: "row", gap: 12, marginTop: 14 }}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.fieldLabel}>SETS</Text>
+                <TextInput
+                  testID="edit-sets"
+                  value={sets}
+                  onChangeText={setSets}
+                  keyboardType="number-pad"
+                  style={styles.fieldInput}
+                  selectTextOnFocus
+                />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.fieldLabel}>REPS</Text>
+                <TextInput
+                  testID="edit-reps"
+                  value={reps}
+                  onChangeText={setReps}
+                  style={styles.fieldInput}
+                  placeholder="e.g. 8-12"
+                  placeholderTextColor={theme.textMuted}
+                  selectTextOnFocus
+                />
+              </View>
+            </View>
+            <TouchableOpacity
+              testID="edit-save"
+              style={styles.bigActionBtn}
+              activeOpacity={0.85}
+              onPress={() =>
+                onSave({
+                  ...ex,
+                  name: name.trim() || ex.name,
+                  sets: parseInt(sets) || ex.sets,
+                  reps: reps.trim() || ex.reps,
+                })
+              }
+            >
+              <Text style={styles.bigActionText}>SAVE CHANGES</Text>
+            </TouchableOpacity>
+          </KeyboardAwareScrollView>
+        </View>
+      </View>
+    </Modal>
   );
 }
 
@@ -416,7 +513,7 @@ function ExerciseSearchModal({
             </Pressable>
           </View>
           <View style={styles.searchBar}>
-            <Ionicons name="sparkles" size={16} color={theme.accent} />
+            <IconSparkle color={theme.accent} size={16} />
             <TextInput
               testID="search-input"
               autoFocus
@@ -428,16 +525,6 @@ function ExerciseSearchModal({
             />
             {loading && <ActivityIndicator color={theme.accent} size="small" />}
           </View>
-          {q.trim() && !loading && results.length > 0 && (
-            <TouchableOpacity
-              testID="search-add-custom"
-              style={styles.customAdd}
-              onPress={() => onPick(q.trim())}
-              activeOpacity={0.85}
-            >
-              <Text style={styles.customAddText}>+ Add "{q.trim()}" as custom</Text>
-            </TouchableOpacity>
-          )}
           <FlatList
             data={results}
             keyExtractor={(item, i) => `${item}-${i}`}
@@ -452,7 +539,7 @@ function ExerciseSearchModal({
               </Text>
             }
             ListFooterComponent={
-              q.trim() && !loading && results.length === 0 ? (
+              q.trim() && !loading ? (
                 <TouchableOpacity
                   style={styles.customAdd}
                   onPress={() => onPick(q.trim())}
@@ -548,9 +635,7 @@ function ReimportSheet({ onClose, onDone }: { onClose: () => void; onDone: () =>
 
           {mode === "menu" && (
             <View style={{ gap: 12, marginTop: 8 }}>
-              <Text style={styles.modalHint}>
-                This will replace your current split. Pick how you want to import.
-              </Text>
+              <Text style={styles.modalHint}>This will replace your current split.</Text>
               <TouchableOpacity
                 testID="reimport-pdf"
                 onPress={handlePdf}
@@ -558,7 +643,7 @@ function ReimportSheet({ onClose, onDone }: { onClose: () => void; onDone: () =>
                 activeOpacity={0.85}
                 style={[styles.bigActionBtn, busy && { opacity: 0.5 }]}
               >
-                <Ionicons name="document-text-outline" size={20} color="#fff" />
+                <IconDocument color="#fff" size={18} />
                 <Text style={styles.bigActionText}>UPLOAD PDF</Text>
               </TouchableOpacity>
               <TouchableOpacity
@@ -568,7 +653,7 @@ function ReimportSheet({ onClose, onDone }: { onClose: () => void; onDone: () =>
                 activeOpacity={0.85}
                 style={[styles.bigActionBtnGhost, busy && { opacity: 0.5 }]}
               >
-                <Ionicons name="create-outline" size={20} color="#fff" />
+                <IconEdit color="#fff" size={20} />
                 <Text style={styles.bigActionTextGhost}>TYPE SPLIT</Text>
               </TouchableOpacity>
               <TouchableOpacity
@@ -578,7 +663,7 @@ function ReimportSheet({ onClose, onDone }: { onClose: () => void; onDone: () =>
                 activeOpacity={0.85}
                 style={[styles.bigActionBtnGhost, busy && { opacity: 0.5 }]}
               >
-                <Ionicons name="mic-outline" size={20} color="#fff" />
+                <IconMic color="#fff" size={18} />
                 <Text style={styles.bigActionTextGhost}>VOICE NOTE</Text>
               </TouchableOpacity>
               {busy && (
@@ -613,7 +698,7 @@ function ReimportSheet({ onClose, onDone }: { onClose: () => void; onDone: () =>
               >
                 {busy ? <ActivityIndicator color="#fff" /> : (
                   <>
-                    <Ionicons name="sparkles" size={16} color="#fff" />
+                    <IconSparkle color="#fff" size={16} />
                     <Text style={styles.bigActionText}>PARSE WITH AI</Text>
                   </>
                 )}
@@ -635,7 +720,7 @@ function ReimportSheet({ onClose, onDone }: { onClose: () => void; onDone: () =>
   );
 }
 
-// ---------- Voice Capture (embedded) ----------
+// ---------- Voice Capture ----------
 
 function VoiceCapture({ onTranscript }: { onTranscript: (text: string) => void }) {
   const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
@@ -699,7 +784,7 @@ function VoiceCapture({ onTranscript }: { onTranscript: (text: string) => void }
       </Text>
       <WaveformBars active={recording} />
       <Text style={[styles.modalHint, { textAlign: "center" }]}>
-        Say your split day by day. E.g. "Day one chest and biceps, incline dumbbell press..."
+        Say your split day by day. E.g. "Day one chest and triceps, bench press 3 sets of 8 to 10..."
       </Text>
       <TouchableOpacity
         testID="voice-record-btn"
@@ -715,9 +800,7 @@ function VoiceCapture({ onTranscript }: { onTranscript: (text: string) => void }
         {busy ? (
           <ActivityIndicator color="#fff" />
         ) : (
-          <Text style={styles.recordBigText}>
-            {recording ? "STOP" : "RECORD"}
-          </Text>
+          <Text style={styles.recordBigText}>{recording ? "STOP" : "RECORD"}</Text>
         )}
       </TouchableOpacity>
     </View>
@@ -799,10 +882,7 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     padding: 16,
   },
-  dayCardToday: {
-    borderColor: theme.accent,
-    backgroundColor: "rgba(0,122,255,0.05)",
-  },
+  dayCardToday: { borderColor: theme.accent, backgroundColor: "rgba(0,122,255,0.05)" },
   dayHead: { flexDirection: "row", alignItems: "center", marginBottom: 10 },
   dayLabelRow: { flexDirection: "row", alignItems: "center", gap: 8 },
   dayLabel: { color: theme.accent, letterSpacing: 3, fontSize: 11, fontWeight: "800" },
@@ -824,8 +904,11 @@ const styles = StyleSheet.create({
     borderColor: theme.border,
     gap: 8,
   },
-  exName: { color: "#fff", fontSize: 14, fontWeight: "600" },
+  exNameRow: { flexDirection: "row", alignItems: "center", gap: 6 },
+  exName: { color: "#fff", fontSize: 14, fontWeight: "600", flexShrink: 1 },
+  editHint: { opacity: 0.6 },
   exMeta: { color: theme.textDim, fontSize: 10, marginTop: 3, letterSpacing: 0.5 },
+
   kgInputWrap: {
     flexDirection: "row",
     alignItems: "center",
@@ -846,17 +929,6 @@ const styles = StyleSheet.create({
     textAlign: "center",
   },
   kgUnit: { color: theme.textMuted, fontSize: 9, fontWeight: "800", marginLeft: 2 },
-  delBtn: {
-    width: 28,
-    height: 28,
-    alignItems: "center",
-    justifyContent: "center",
-    borderRadius: 6,
-    backgroundColor: "rgba(239,68,68,0.1)",
-    borderWidth: 1,
-    borderColor: "rgba(239,68,68,0.3)",
-  },
-  delBtnText: { color: theme.red, fontSize: 14, fontWeight: "700" },
 
   addExerciseBtn: {
     marginTop: 12,
@@ -906,6 +978,17 @@ const styles = StyleSheet.create({
     textAlignVertical: "top",
     marginTop: 8,
   },
+  fieldLabel: { color: theme.textDim, fontSize: 10, letterSpacing: 2, fontWeight: "800", marginBottom: 6 },
+  fieldInput: {
+    color: "#fff",
+    backgroundColor: theme.card,
+    borderWidth: 1,
+    borderColor: theme.border,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    borderRadius: 6,
+    fontSize: 15,
+  },
 
   bigActionBtn: {
     backgroundColor: theme.accent,
@@ -915,7 +998,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     gap: 10,
-    marginTop: 8,
+    marginTop: 18,
   },
   bigActionText: { color: "#fff", fontWeight: "800", letterSpacing: 2, fontSize: 13 },
   bigActionBtnGhost: {
@@ -950,12 +1033,7 @@ const styles = StyleSheet.create({
     paddingVertical: 16,
     textAlign: "center",
   },
-  customAdd: {
-    paddingVertical: 14,
-    alignItems: "center",
-    borderTopWidth: 1,
-    borderColor: theme.border,
-  },
+  customAdd: { paddingVertical: 14, alignItems: "center", borderTopWidth: 1, borderColor: theme.border },
   customAddText: { color: theme.accent, fontSize: 13, fontWeight: "700" },
   resultRow: {
     flexDirection: "row",
@@ -975,12 +1053,7 @@ const styles = StyleSheet.create({
   resultText: { color: "#fff", fontSize: 15 },
 
   // Voice
-  waveRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 3,
-    height: 60,
-  },
+  waveRow: { flexDirection: "row", alignItems: "center", gap: 3, height: 60 },
   voiceBigTimer: { color: "#fff", fontSize: 48, fontWeight: "900", letterSpacing: 2 },
   recordBigBtn: {
     paddingHorizontal: 38,

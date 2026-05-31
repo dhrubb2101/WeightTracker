@@ -236,17 +236,104 @@ def test_get_week_logs_excludes_outside_range(api_client, base_url):
 
 # ------------------------- Weekly summary -------------------------
 
+VALID_STATUSES = {"consistent_increment", "slow_progress", "lacking"}
+
+
+def _assert_summary_envelope(data, expected_week_start):
+    """Validate required top-level keys + types of the new weekly-summary schema."""
+    assert data.get("week_start") == expected_week_start
+    assert isinstance(data.get("muscle_groups"), list), "muscle_groups must be a list"
+    for mg in data["muscle_groups"]:
+        assert isinstance(mg, str) and mg, "muscle_groups items must be non-empty strings"
+    assert isinstance(data.get("muscle_groups_summary"), str) and len(data["muscle_groups_summary"]) > 0
+    assert data.get("overall_status") in VALID_STATUSES
+    assert isinstance(data.get("overall_summary"), str) and len(data["overall_summary"]) > 0
+    assert isinstance(data.get("days"), list), "days must be a list"
+
+
 def test_weekly_summary_no_logs(api_client, base_url):
-    # Use a far-future week with no logs
-    r = api_client.post(f"{base_url}/api/summary/weekly", json={"week_start": "2030-01-07"}, timeout=30)
-    assert r.status_code == 200
+    """When an active split exists but no logs this week -> placeholder with empty days/muscle_groups."""
+    # Use a far-future week with no logs (split was saved earlier in suite via `saved_split` fixture)
+    week = "2030-01-07"  # Monday
+    r = api_client.post(f"{base_url}/api/summary/weekly", json={"week_start": week}, timeout=30)
+    assert r.status_code == 200, r.text[:300]
     data = r.json()
-    assert data["overall_status"] == "slow_progress"
-    assert "No workouts" in data["overall_summary"] or "log" in data["overall_summary"].lower()
-    assert data["exercises"] == []
+    _assert_summary_envelope(data, week)
+    # Placeholder: no logs this week -> empty days, empty muscle_groups
+    assert data["days"] == []
+    assert data["muscle_groups"] == []
+    assert data["overall_status"] == "lacking"
+
+
+def test_weekly_summary_no_active_split(api_client, base_url):
+    """When no active split exists -> placeholder with empty muscle_groups and days arrays.
+
+    We force this by deactivating all splits, calling the endpoint, then restoring the active flag.
+    Uses direct MongoDB access via motor to flip is_active.
+    """
+    import asyncio
+    from motor.motor_asyncio import AsyncIOMotorClient
+
+    mongo_url = os.environ.get("MONGO_URL")
+    db_name = os.environ.get("DB_NAME")
+    if not mongo_url or not db_name:
+        # Load backend .env if env not already populated
+        from dotenv import load_dotenv
+        load_dotenv("/app/backend/.env")
+        mongo_url = os.environ.get("MONGO_URL")
+        db_name = os.environ.get("DB_NAME")
+    if not mongo_url or not db_name:
+        pytest.skip("MONGO_URL/DB_NAME not available to manipulate active split flag")
+
+    async def flip(flag_value):
+        mc = AsyncIOMotorClient(mongo_url)
+        try:
+            await mc[db_name].splits.update_many({}, {"$set": {"is_active": flag_value}})
+        finally:
+            mc.close()
+
+    def _run(coro):
+        try:
+            return asyncio.run(coro)
+        except RuntimeError:
+            loop = asyncio.new_event_loop()
+            try:
+                return loop.run_until_complete(coro)
+            finally:
+                loop.close()
+
+    # Snapshot existing active split ids so we can restore exactly one of them
+    r0 = api_client.get(f"{base_url}/api/split")
+    active_before = r0.json()
+    active_id = active_before.get("id") if active_before else None
+
+    try:
+        _run(flip(False))
+        # Verify no active split
+        r_check = api_client.get(f"{base_url}/api/split")
+        assert r_check.json() is None, "Split deactivation failed"
+
+        week = "2030-02-04"  # Monday
+        r = api_client.post(f"{base_url}/api/summary/weekly", json={"week_start": week}, timeout=30)
+        assert r.status_code == 200, r.text[:300]
+        data = r.json()
+        _assert_summary_envelope(data, week)
+        assert data["muscle_groups"] == []
+        assert data["days"] == []
+    finally:
+        # Restore: only mark the previously-active split as active again
+        if active_id:
+            async def restore():
+                mc = AsyncIOMotorClient(mongo_url)
+                try:
+                    await mc[db_name].splits.update_one({"id": active_id}, {"$set": {"is_active": True}})
+                finally:
+                    mc.close()
+            _run(restore())
 
 
 def test_weekly_summary_with_logs(api_client, base_url, created_log):
+    """When logs exist this week -> full per-day structured response from the LLM."""
     # Seed a "last week" log for the same exercise to enable comparison
     last_week_date = "2025-12-29"  # Monday before 2026-01-05
     api_client.post(f"{base_url}/api/logs", json={
@@ -259,12 +346,48 @@ def test_weekly_summary_with_logs(api_client, base_url, created_log):
     r = api_client.post(f"{base_url}/api/summary/weekly", json={"week_start": TEST_DATE}, timeout=180)
     assert r.status_code == 200, r.text[:300]
     data = r.json()
-    assert data.get("overall_status") in {"consistent_increment", "slow_progress", "lacking"}
-    assert isinstance(data.get("overall_summary"), str) and len(data["overall_summary"]) > 0
-    assert isinstance(data.get("exercises"), list)
-    for ex in data["exercises"]:
-        assert ex.get("name")
-        assert ex.get("status") in {"consistent_increment", "slow_progress", "lacking"}
+    _assert_summary_envelope(data, TEST_DATE)
+    # With logs + active split, we expect a populated response
+    assert len(data["days"]) > 0, "Expected at least one day in response when logs exist"
+    assert len(data["muscle_groups"]) > 0, "Expected non-empty muscle_groups when split is active"
+
+    # Validate each day
+    day_indices_seen = set()
+    for day in data["days"]:
+        assert isinstance(day.get("day_index"), int)
+        assert 0 <= day["day_index"] <= 6
+        assert day["day_index"] not in day_indices_seen, "Duplicate day_index"
+        day_indices_seen.add(day["day_index"])
+        assert isinstance(day.get("day_title"), str) and len(day["day_title"]) > 0
+        assert isinstance(day.get("muscles_focused"), list)
+        for m in day["muscles_focused"]:
+            assert isinstance(m, str) and m
+        assert isinstance(day.get("exercises"), list)
+        assert isinstance(day.get("day_conclusion"), str) and len(day["day_conclusion"]) > 0
+
+        # Validate each exercise
+        for ex in day["exercises"]:
+            assert ex.get("name"), "Exercise must have a name"
+            assert ex.get("status") in VALID_STATUSES, f"Invalid status: {ex.get('status')}"
+            # Optional fields, but if present must be correct type
+            if "this_week" in ex:
+                assert isinstance(ex["this_week"], (int, float))
+            if "last_week" in ex:
+                assert isinstance(ex["last_week"], (int, float))
+            if "note" in ex:
+                assert isinstance(ex["note"], str)
+            if "recommendation" in ex:
+                assert isinstance(ex["recommendation"], str)
+
+    # The bench-press exercise we logged (this_week top=100 vs last_week top=80) should show up
+    # somewhere with a non-lacking status (consistent_increment expected).
+    all_exercise_names = [
+        ex["name"].lower()
+        for day in data["days"]
+        for ex in day.get("exercises", [])
+    ]
+    assert any("bench" in n for n in all_exercise_names), \
+        f"Expected the logged bench-press exercise in the response. Got: {all_exercise_names}"
 
 
 # ------------------------- Delete log + cleanup -------------------------

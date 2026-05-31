@@ -1,7 +1,7 @@
 import { Tabs } from "expo-router";
-import { Ionicons } from "@expo/vector-icons";
 
 import { theme } from "@/src/theme";
+import { IconSplit, IconTrendUp, IconSparkle } from "@/src/icons";
 
 export default function TabsLayout() {
   return (
@@ -29,27 +29,21 @@ export default function TabsLayout() {
         name="split"
         options={{
           title: "SPLIT",
-          tabBarIcon: ({ color, size }) => (
-            <Ionicons name="grid-outline" size={size} color={color} />
-          ),
+          tabBarIcon: ({ color }) => <IconSplit color={color} size={22} />,
         }}
       />
       <Tabs.Screen
         name="progress"
         options={{
           title: "PROGRESS",
-          tabBarIcon: ({ color, size }) => (
-            <Ionicons name="trending-up-outline" size={size} color={color} />
-          ),
+          tabBarIcon: ({ color }) => <IconTrendUp color={color} size={22} />,
         }}
       />
       <Tabs.Screen
         name="summary"
         options={{
           title: "SUMMARY",
-          tabBarIcon: ({ color, size }) => (
-            <Ionicons name="sparkles-outline" size={size} color={color} />
-          ),
+          tabBarIcon: ({ color }) => <IconSparkle color={color} size={22} />,
         }}
       />
     </Tabs>

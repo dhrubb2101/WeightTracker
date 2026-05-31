@@ -7,7 +7,6 @@ import {
   Modal,
   Platform,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -15,7 +14,6 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { Ionicons } from "@expo/vector-icons";
 import * as DocumentPicker from "expo-document-picker";
 import * as Haptics from "expo-haptics";
 import {
@@ -29,6 +27,7 @@ import {
 import { api } from "@/src/api";
 import { theme } from "@/src/theme";
 import type { Split } from "@/src/types";
+import { IconDocument, IconEdit, IconMic, IconSparkle } from "@/src/icons";
 
 const ONBOARD_BG =
   "https://images.unsplash.com/photo-1637430308606-86576d8fef3c?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjAzMzV8MHwxfHNlYXJjaHwxfHxkYXJrJTIwZ3ltJTIwZXF1aXBtZW50JTIwbW9vZHl8ZW58MHx8fHwxNzgwMjEzNzgyfDA&ixlib=rb-4.1.0&q=85";
@@ -140,7 +139,7 @@ export default function Onboarding() {
               onPress={handlePdf}
               disabled={busy}
             >
-              <Ionicons name="document-text-outline" size={20} color="#fff" />
+              <IconDocument color="#fff" size={20} />
               <Text style={styles.actionPrimaryText}>UPLOAD PDF</Text>
             </TouchableOpacity>
 
@@ -152,7 +151,7 @@ export default function Onboarding() {
                 onPress={() => setTextModal(true)}
                 disabled={busy}
               >
-                <Ionicons name="create-outline" size={18} color="#fff" />
+                <IconEdit color="#fff" size={18} />
                 <Text style={styles.actionGhostText}>TYPE</Text>
               </TouchableOpacity>
               <TouchableOpacity
@@ -162,7 +161,7 @@ export default function Onboarding() {
                 onPress={() => setVoiceModal(true)}
                 disabled={busy}
               >
-                <Ionicons name="mic-outline" size={18} color="#fff" />
+                <IconMic color="#fff" size={18} />
                 <Text style={styles.actionGhostText}>VOICE</Text>
               </TouchableOpacity>
             </View>
@@ -221,8 +220,8 @@ function TypeSplitModal({
         <View style={styles.modalSheet}>
           <View style={styles.modalHeader}>
             <Text style={styles.modalTitle}>TYPE YOUR SPLIT</Text>
-            <Pressable onPress={onClose} testID="type-modal-close">
-              <Ionicons name="close" size={24} color="#fff" />
+            <Pressable onPress={onClose} testID="type-modal-close" hitSlop={12}>
+              <Text style={styles.closeChar}>✕</Text>
             </Pressable>
           </View>
           <Text style={styles.modalHint}>
@@ -248,7 +247,7 @@ function TypeSplitModal({
               <ActivityIndicator color="#fff" />
             ) : (
               <>
-                <Ionicons name="sparkles" size={16} color="#fff" />
+                <IconSparkle color="#fff" size={16} />
                 <Text style={styles.primaryBtnText}>PARSE WITH AI</Text>
               </>
             )}
@@ -322,8 +321,8 @@ function VoiceModal({
     <Modal visible={visible} animationType="fade" transparent>
       <View style={styles.voiceBackdrop}>
         <View style={styles.voiceHeader}>
-          <Pressable onPress={onClose} testID="voice-modal-close">
-            <Ionicons name="close" size={28} color="#fff" />
+          <Pressable onPress={onClose} testID="voice-modal-close" hitSlop={12}>
+            <Text style={[styles.closeChar, { fontSize: 28 }]}>✕</Text>
           </Pressable>
         </View>
         <View style={styles.voiceContent}>
@@ -358,11 +357,9 @@ function VoiceModal({
             {busy ? (
               <ActivityIndicator color="#fff" />
             ) : (
-              <Ionicons
-                name={recording ? "stop" : "mic"}
-                size={36}
-                color="#fff"
-              />
+              <Text style={{ color: "#fff", fontSize: 16, fontWeight: "900", letterSpacing: 2 }}>
+                {recording ? "STOP" : "REC"}
+              </Text>
             )}
           </TouchableOpacity>
         </View>
@@ -538,6 +535,12 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     gap: 8,
+  },
+  closeChar: {
+    color: "#fff",
+    fontSize: 22,
+    fontWeight: "700",
+    paddingHorizontal: 4,
   },
   primaryBtnText: {
     color: "#fff",

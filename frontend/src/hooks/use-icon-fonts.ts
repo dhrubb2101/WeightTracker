@@ -43,9 +43,10 @@ const iconFontMap = (): Record<IconFamily, string> =>
     ]),
   ) as Record<IconFamily, string>;
 
-export const useIconFonts = (): readonly [boolean, Error | null] =>
-  useFonts(
-    Constants.executionEnvironment === ExecutionEnvironment.StoreClient
-      ? iconFontMap()
-      : {},
-  );
+export const useIconFonts = (): readonly [boolean, Error | null] => {
+  // We don't depend on @expo/vector-icons anywhere in the app — we render
+  // our own View-based icons (see /app/frontend/src/icons.tsx). Skipping the
+  // CDN font fetch avoids the "Font file for ionicons is empty" Expo Go
+  // crashes that occur when the jsdelivr endpoint returns 0 bytes.
+  return useFonts({});
+};

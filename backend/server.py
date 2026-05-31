@@ -445,23 +445,48 @@ async def get_week_logs(week_start: Optional[str] = None):
 # ---- Weekly Summary ----
 
 
-SUMMARY_SYSTEM = """You are a strength coach AI. You will receive a user's gym split + this week's logged weights + last week's logged weights.
+SUMMARY_SYSTEM = """You are a strength coach AI analyzing a lifter's weekly training.
+
+You will receive: the user's full split (with day titles and exercises), this week's logged weights (top set per exercise per date), and last week's logged weights for comparison.
 
 For EACH exercise the user trained this week, compare top weight this week vs last week and classify as:
-  - "consistent_increment": weight went up (or first-time positive PR streak)
-  - "slow_progress": weight stayed the same
-  - "lacking": weight dropped or was logged less / inconsistent
+  - "consistent_increment": weight went up (positive PR)
+  - "slow_progress": weight stayed exactly the same
+  - "lacking": weight dropped, or the user missed the exercise this week
 
-Then write a short, motivational overall summary (2-3 sentences max).
-
-Output ONLY valid JSON in this exact schema, no prose:
+Output ONLY valid JSON, no prose, no markdown fences. Use this exact schema:
 {
+  "muscle_groups": ["Chest", "Triceps", "Back", "Biceps", "Legs", "Shoulders"],
+  "muscle_groups_summary": "1-sentence overview of what muscles this split focuses on.",
   "overall_status": "consistent_increment" | "slow_progress" | "lacking",
-  "overall_summary": "...",
-  "exercises": [
-    {"name": "Bench Press", "status": "consistent_increment", "this_week": 85, "last_week": 80, "note": "Up 5kg, solid PR."}
+  "overall_summary": "2-3 sentence motivational overall summary of the week.",
+  "days": [
+    {
+      "day_index": 0,
+      "day_title": "Day 1 - Chest + Triceps",
+      "muscles_focused": ["Chest", "Triceps"],
+      "exercises": [
+        {
+          "name": "Barbell Bench Press",
+          "status": "consistent_increment",
+          "this_week": 85,
+          "last_week": 80,
+          "note": "Up 5kg, solid PR.",
+          "recommendation": "Try 87.5kg next week or add 1 rep at 85kg."
+        }
+      ],
+      "day_conclusion": "1-2 sentence verdict for this day: what went well, what to focus on next session, recommendations like 'increase weight on bench, add reps on flyes'."
+    }
   ]
 }
+
+Rules:
+- Include EVERY day in the split that has at least one exercise. Order by day_index (0..6).
+- For exercises not trained this week, set status="lacking", this_week=0, and note="Skipped this week".
+- For exercises trained this week but no last_week data, set status="consistent_increment" (it's their baseline PR) and note like "First logged session — baseline 50kg."
+- Recommendations should be specific: increase weight by X kg, add 1 rep, focus on form, deload, etc.
+- muscle_groups: deduplicated list across the whole split.
+- Keep prose concise and energetic (lifter-friendly).
 """
 
 
@@ -481,13 +506,24 @@ async def weekly_summary(body: SummaryRequest):
     ).to_list(2000)
     split_doc = await db.splits.find_one({"is_active": True}, {"_id": 0})
 
-    # If no logs this week, return empty structure
+    if not split_doc:
+        return {
+            "week_start": week_start,
+            "muscle_groups": [],
+            "muscle_groups_summary": "No active split yet.",
+            "overall_status": "slow_progress",
+            "overall_summary": "Create a split first to get a personalized weekly report.",
+            "days": [],
+        }
+
     if not this_week:
         return {
             "week_start": week_start,
-            "overall_status": "slow_progress",
+            "muscle_groups": [],
+            "muscle_groups_summary": "Your split is set, but no workouts logged this week.",
+            "overall_status": "lacking",
             "overall_summary": "No workouts logged this week yet. Log a session to see your progress!",
-            "exercises": [],
+            "days": [],
         }
 
     if not EMERGENT_LLM_KEY:
@@ -496,8 +532,10 @@ async def weekly_summary(body: SummaryRequest):
     def compact(logs):
         return [
             {
+                "exercise_id": item.get("exercise_id"),
                 "name": item.get("exercise_name"),
                 "date": item.get("date"),
+                "day_of_week": item.get("day_of_week"),
                 "top_weight": item.get("top_weight"),
             }
             for item in logs
@@ -505,12 +543,19 @@ async def weekly_summary(body: SummaryRequest):
 
     payload = {
         "split": {
-            "name": (split_doc or {}).get("name"),
+            "name": split_doc.get("name"),
             "days": [
-                {"title": d.get("title"), "exercises": [e.get("name") for e in d.get("exercises", [])]}
-                for d in (split_doc or {}).get("days", [])
+                {
+                    "day_index": d.get("day_index"),
+                    "title": d.get("title"),
+                    "exercises": [
+                        {"id": e.get("id"), "name": e.get("name"), "sets": e.get("sets"), "reps": e.get("reps")}
+                        for e in d.get("exercises", [])
+                    ],
+                }
+                for d in split_doc.get("days", [])
             ],
-        } if split_doc else None,
+        },
         "this_week": compact(this_week),
         "last_week": compact(last_week),
     }

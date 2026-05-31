@@ -1,0 +1,43 @@
+{
+  "summary": "Backend-only retest after rewrite of POST /api/summary/weekly to a NEW per-day structured schema. Updated test_weekly_summary_no_logs + test_weekly_summary_with_logs to validate the new top-level keys (week_start, muscle_groups[], muscle_groups_summary, overall_status, overall_summary, days[]) and per-day shape (day_index 0-6, day_title, muscles_focused[], exercises[], day_conclusion). Added a new test_weekly_summary_no_active_split that toggles is_active=false on all splits via motor, calls the endpoint, validates the placeholder (muscle_groups=[], days=[]), then restores the previously active split. Re-ran the entire suite: 25/25 passed (100%) in 70.6s. All previously-passing endpoints still healthy (GET /api/, parse-text, parse-pdf, POST/GET/PUT /api/split, /api/exercise/search, /api/logs single + batch, /api/logs/week, DELETE /api/logs/{id}). The summary LLM call reliably returns the new schema; muscle_groups was populated, each day had required keys, each exercise had name+status \u2208 {consistent_increment, slow_progress, lacking}, and the logged bench-press exercise (this_week top 100 vs last_week 80) appeared in the per-day breakdown.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "POST /api/summary/weekly", "issue": "No Pydantic schema enforcement on the LLM response: server.py just returns parsed JSON and overwrites week_start. If the model omits a required key (e.g., overall_status or days) the API returns a malformed body with 200. Consider validating with a Pydantic model and 500ing on schema drift, or backfilling defaults."},
+      {"endpoint": "POST /api/summary/weekly", "issue": "If json.loads fails AND no {...} substring is found, server.py sets data={} then returns it with only week_start set \u2014 silent failure path. Recommend raising HTTPException(502, 'summary parse failed') so the client can show an error."},
+      {"endpoint": "POST /api/summary/weekly", "issue": "No Pydantic validator on `week_start` (YYYY-MM-DD). A malformed date will surface as 500 (ValueError in strptime) instead of 422. Same gap as POST /api/logs and /api/logs/batch flagged in earlier iterations."},
+      {"endpoint": "POST /api/summary/weekly", "issue": "Placeholder for no-logs uses overall_status='lacking' while no-split placeholder uses 'slow_progress'. Consistent semantics across the two placeholders would simplify the client (both represent 'nothing to evaluate yet')."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [],
+    "react_native_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_backend.py",
+    "/app/backend/tests/conftest.py",
+    "/app/test_reports/pytest/pytest_results.xml"
+  ],
+  "action_items": [
+    "(Optional) Wrap the LLM response in a Pydantic WeeklySummary model with required fields (week_start, muscle_groups, muscle_groups_summary, overall_status, overall_summary, days) and 502 on parse/schema failure instead of silently returning {}.",
+    "(Optional) Add field_validator on SummaryRequest.week_start to return 422 on invalid date strings.",
+    "(Optional) Align placeholder overall_status between the no-active-split branch ('slow_progress') and the no-logs branch ('lacking') \u2014 pick one for the 'nothing yet' UX."
+  ],
+  "critical_code_review_comments": [
+    "The new SUMMARY_SYSTEM prompt is well-specified \u2014 explicit JSON-only output, enum statuses, and per-day shape with examples. Claude returned a fully-conformant payload across multiple runs.",
+    "Placeholder branches (no active split, no logs) return the correct envelope keys so the client can render uniformly without null-checks on each field \u2014 good defensive contract.",
+    "The endpoint correctly overwrites `week_start` after the LLM call, guaranteeing it's always present even if the model omits it.",
+    "No MongoDB _id leaks in any /api/summary/weekly response; the {_id:0} projection in find_one for the split and the find() for logs is consistently applied."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_backend.py (rewrote test_weekly_summary_no_logs + test_weekly_summary_with_logs for new schema, added test_weekly_summary_no_active_split, added _assert_summary_envelope helper)"
+  ],
+  "success_rate": {"backend": "100% (25/25)", "frontend": "not tested (backend-only request)"},
+  "seed_data_creation": "test_weekly_summary_with_logs seeds a last-week bench-press log (2025-12-29 weight=80) and re-uses the this-week log from created_log (2026-01-05 weight=100). Both are cleaned up by test_delete_log + test_cleanup_seed_logs. test_weekly_summary_no_active_split temporarily flips is_active on all splits via motor and restores the previously-active split id in its finally block \u2014 no residual state left.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "All 13 backend endpoints are healthy. The new /api/summary/weekly schema is locked in: top-level (week_start, muscle_groups[], muscle_groups_summary, overall_status, overall_summary, days[]) with day_index/day_title/muscles_focused/exercises/day_conclusion per day and name/status (+ optional this_week/last_week/note/recommendation) per exercise. Placeholders use empty muscle_groups+days. Single source of truth: /app/backend/tests/test_backend.py (25 tests, ~70s end-to-end). conftest.py reads EXPO_PUBLIC_BACKEND_URL from /app/frontend/.env. AI endpoints may transiently 500 with LiteLLM 'Budget exceeded' under rapid retries \u2014 wait ~30s and rerun.",
+  "rca_of_issue": "Not applicable \u2014 the summary rewrite produced a correctly-shaped response on every test run and the previously-passing endpoints remain green."
+}
