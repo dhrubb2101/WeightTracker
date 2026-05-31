@@ -1,0 +1,137 @@
+{
+  "theme_and_archetype": {
+    "domain": "Fitness, Gym, Sports",
+    "theme": "Dark",
+    "archetype": "2 (Performance Pro)",
+    "description": "High energy, command-center focus, tactical minimalism. Designed for serious lifters wanting to meticulously track progressive overload."
+  },
+  "typography": {
+    "rules": "No generic styles. Prioritize heavy, condensed fonts for headings and highly legible geometric sans for data.",
+    "fonts": {
+      "headings": {
+        "family": "Oswald",
+        "fallback": "Barlow Condensed, sans-serif",
+        "weight": "700",
+        "tracking": "tracking-tight",
+        "usage": "Use for massive numbers, days of the week, hero text, and AI summary headlines."
+      },
+      "body": {
+        "family": "Inter",
+        "fallback": "DM Sans, sans-serif",
+        "weight": "400, 500, 600",
+        "tracking": "tracking-normal",
+        "usage": "Use for exercise names, input fields, log data."
+      },
+      "overline": {
+        "family": "Inter",
+        "weight": "700",
+        "transform": "uppercase",
+        "tracking": "tracking-[0.2em]",
+        "size": "text-xs",
+        "usage": "Use for labels like 'MON', 'TUE' above the grid."
+      }
+    },
+    "hierarchy": {
+      "h1": "text-4xl sm:text-5xl font-bold tracking-tighter uppercase",
+      "h2": "text-2xl sm:text-3xl font-bold uppercase",
+      "h3": "text-xl font-semibold",
+      "body": "text-base",
+      "small": "text-sm text-zinc-400"
+    }
+  },
+  "color_palette": {
+    "background": {
+      "base": "#000000",
+      "surface": "#0A0A0A",
+      "card": "#121212",
+      "overlay": "rgba(0, 0, 0, 0.85)"
+    },
+    "text": {
+      "primary": "#FFFFFF",
+      "secondary": "#A1A1AA",
+      "muted": "#52525B"
+    },
+    "borders": {
+      "default": "rgba(255, 255, 255, 0.1)",
+      "focus": "#007AFF"
+    },
+    "brand_accent": {
+      "primary": "#007AFF",
+      "primary_glow": "rgba(0, 122, 255, 0.4)",
+      "usage": "Kinetic triggers, primary CTA buttons, active state highlights, voice recording waveform."
+    },
+    "status_indicators": {
+      "consistent_increment": {
+        "color": "#10B981",
+        "bg_subtle": "rgba(16, 185, 129, 0.1)",
+        "description": "Green for increased weight/progress."
+      },
+      "slow_progress": {
+        "color": "#EAB308",
+        "bg_subtle": "rgba(234, 179, 8, 0.1)",
+        "description": "Yellow for staying the same."
+      },
+      "lacking_decreased": {
+        "color": "#EF4444",
+        "bg_subtle": "rgba(239, 68, 68, 0.1)",
+        "description": "Red for dropped weight or poor progress."
+      }
+    }
+  },
+  "layout_and_spacing": {
+    "strategy": "Mobile-first, dense but readable. Tactical minimalism: sharp edges, explicit boundaries.",
+    "spacing_scale": "p-4, p-6, p-8 for containers. gap-2, gap-4 for lists.",
+    "borders": "1px solid borders rather than fuzzy box-shadows. Use border-white/10 for cards.",
+    "border_radius": "rounded-none or max rounded-md (4px) to keep a sharp, athletic feel. No overly rounded corners.",
+    "components": {
+      "hero_onboarding": {
+        "layout": "Full viewport height flexbox, bottom-anchored content over a moody background image.",
+        "overlay": "bg-black/60 to ensure white text readability."
+      },
+      "mon_sun_progress_grid": {
+        "layout": "grid grid-cols-7 gap-1 w-full mt-2",
+        "cell": "aspect-square flex items-center justify-center border border-white/5 bg-white/5",
+        "cell_active": "border font-bold",
+        "rule": "Status colors are applied to the active cells via text color and subtle background tint."
+      },
+      "cards": {
+        "layout": "bg-[#0A0A0A] border border-white/10 p-4",
+        "rule": "Avoid Shadcn's default rounded-xl cards. Use squared-off borders."
+      },
+      "voice_recorder_modal": {
+        "layout": "Fixed inset-0 z-50 flex items-center justify-center backdrop-blur-xl bg-black/80",
+        "content": "Central glowing Volt Blue waveform, large circular stop/record button."
+      }
+    }
+  },
+  "motion_and_interaction": {
+    "feel": "Snappy, physical, zero-lag. Avoid long floats.",
+    "hover_states": "hover:bg-white/10 hover:border-white/20 transition-colors duration-150",
+    "active_states": "active:scale-[0.98] transition-transform",
+    "voice_waveform": "Animated bar heights using Framer Motion with repeat type mirror."
+  },
+  "assets_and_media": {
+    "images": {
+      "onboarding_bg": {
+        "url": "https://images.unsplash.com/photo-1637430308606-86576d8fef3c?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjAzMzV8MHwxfHNlYXJjaHwxfHxkYXJrJTIwZ3ltJTIwZXF1aXBtZW50JTIwbW9vZHl8ZW58MHx8fHwxNzgwMjEzNzgyfDA&ixlib=rb-4.1.0&q=85",
+        "usage": "Full-bleed background for the initial onboarding/login screen. Needs bg-black/60 overlay."
+      },
+      "ai_summary_bg": {
+        "url": "https://static.prod-images.emergentagent.com/jobs/8236cf38-0027-4f69-91b7-4af674a49846/images/ef92f5d6b5cee7cadf620d337ab4cb9d970f9daab2f2c8086d6dd791cae36d7b.png",
+        "usage": "Use as a subtle background texture (opacity-20) inside the Weekly AI Summary card to make it feel premium."
+      }
+    },
+    "icons": {
+      "library": "lucide-react",
+      "style": "Stroke width 2. Sharp, unrounded if possible (or default Lucide)."
+    }
+  },
+  "component_guidelines": {
+    "buttons": "Flat bg-[#007AFF] text-white font-bold tracking-wide uppercase px-6 py-3 rounded-none or rounded-sm. No gradients.",
+    "inputs": "bg-transparent border-b border-white/20 rounded-none px-0 py-2 focus:border-[#007AFF] focus:ring-0 text-white transition-colors.",
+    "ai_search_bar": "Sticky top, bg-[#0A0A0A] border border-white/10, incorporates a 'sparkles' icon to denote ChatGPT lookup."
+  },
+  "testing": {
+    "rules": "ALL interactive elements MUST include a data-testid attribute in kebab-case."
+  }
+}
