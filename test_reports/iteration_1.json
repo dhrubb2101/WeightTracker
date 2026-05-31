@@ -1,0 +1,44 @@
+{
+  "summary": "Backend-only testing for Gainz Log (FastAPI + MongoDB + Claude Sonnet 4.5 via Emergent Universal Key). Built pytest suite at /app/backend/tests/test_backend.py covering all 11 endpoints from review_request. Final run: 17/17 tests passed. Verified: GET /api/ ok, parse-text returns structured Split JSON with day_index 0..6, parse-pdf with the provided sample PDF returns 6 days, POST /api/split persists and marks is_active=true (no _id leaked), GET /api/split returns active split, PUT /api/split/{id} updates and returns 404 on missing id, POST /api/exercise/search 'lateral raise' returns up to 8 strings, POST /api/logs computes top_weight=max(weights), upserts on exercise_id+date (no duplicates), GET /api/logs/week filters by 7-day window, POST /api/summary/weekly returns slow_progress placeholder when no logs and valid JSON with overall_status in {consistent_increment, slow_progress, lacking} when logs exist, DELETE /api/logs/{id} removes the log. NOTE: Encountered transient 'litellm.BadRequestError: Budget has been exceeded! Current cost: 0.005121, Max budget: 0.001' on rapid back-to-back LLM calls — appears to be a per-minute rate budget that recovered after ~30s wait. All AI endpoints succeeded on the final clean run.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "POST /api/exercise/search, POST /api/split/parse-text, POST /api/summary/weekly", "issue": "LLM calls (ChatError from emergentintegrations) are not wrapped in try/except — when LiteLLM returns BadRequest (e.g. transient 'Budget exceeded' rate-limit), the FastAPI route surfaces as uncaught 500 with stacktrace in logs. Recommend wrapping chat.send_message in try/except and returning HTTPException(502, 'AI service temporarily unavailable') with logging."},
+      {"endpoint": "POST /api/split/parse-pdf", "issue": "Uses synchronous PdfReader inside an async route; for large PDFs this will block the event loop. Consider running in a threadpool (run_in_executor / asyncio.to_thread)."},
+      {"endpoint": "POST /api/logs", "issue": "Pydantic LogCreate does not validate `date` format. A malformed date will raise ValueError inside _day_index and bubble as 500 instead of a 422. Consider validator or `datetime.date` field."},
+      {"endpoint": "GET /api/logs/week", "issue": "No validation that week_start is a Monday or a valid YYYY-MM-DD; bad input -> 500. Add validation."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [],
+    "react_native_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_backend.py",
+    "/app/backend/tests/conftest.py",
+    "/app/test_reports/pytest/pytest_results.xml"
+  ],
+  "action_items": [
+    "(Optional hardening) Wrap LlmChat.send_message calls in try/except ChatError and return 502 to clients with a friendly message instead of 500 stacktraces.",
+    "(Optional hardening) Validate date inputs (date string format / day_of_week) using pydantic validators to return 422 instead of 500.",
+    "(Optional) Offload pypdf extraction to a worker thread (asyncio.to_thread) to avoid blocking the event loop in /api/split/parse-pdf."
+  ],
+  "critical_code_review_comments": [
+    "server.py is ~510 lines — still under the 700-line guideline but already mixing routes + LLM prompts + DB helpers; consider splitting into routers/ai/models modules as features grow.",
+    "_strip_mongo is used in some routes (save_split, upsert_log) but not all — most GETs already use projection {\"_id\": 0}, so _id is consistently stripped. Verified no _id leakage in any tested response.",
+    "EMERGENT_LLM_KEY is hardcoded in /app/backend/.env (sk-emergent-...). This is acceptable in this Emergent environment but should not be committed to public VCS.",
+    "CORS allow_origins=['*'] with allow_credentials=True is technically invalid per CORS spec (browsers ignore credentials with wildcard). Not a functional bug for the mobile client, but worth tightening for web."
+  ],
+  "updated_files": [
+    "/app/backend/tests/conftest.py (new)",
+    "/app/backend/tests/test_backend.py (new)"
+  ],
+  "success_rate": {"backend": "100% (17/17)", "frontend": "not tested (backend-only request)"},
+  "seed_data_creation": "Tests create and clean up: a TEST_Split (saved via POST /api/split), TEST_Bench Press workout logs on 2026-01-05 and 2025-12-29 (all deleted via DELETE /api/logs/{id} in teardown tests).",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "All 11 review-requested backend endpoints work correctly with EMERGENT_LLM_KEY. AI endpoints (parse-text, parse-pdf, exercise/search, summary/weekly) may return transient 500 if many LLM calls happen within ~30s window due to per-key rate budget — re-run after a short wait. Sample PDF (5076 bytes) downloads cleanly from the customer-assets URL. EXPO_PUBLIC_BACKEND_URL is the correct env var (not EXPO_BACKEND_URL) in /app/frontend/.env. Frontend not tested per scope.",
+  "rca_of_issue": "Not applicable — no functional bugs found. The only failures observed were transient LiteLLM 'Budget exceeded' rate-limit errors that resolved after a brief wait."
+}

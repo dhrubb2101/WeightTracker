@@ -1,58 +1,494 @@
-from fastapi import FastAPI, APIRouter
+from fastapi import FastAPI, APIRouter, UploadFile, File, Form, HTTPException
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 import os
+import json
 import logging
-from pathlib import Path
-from pydantic import BaseModel, Field
-from typing import List
+import tempfile
 import uuid
-from datetime import datetime
+from pathlib import Path
+from datetime import datetime, timezone, timedelta
+from typing import List, Optional, Dict, Any
+
+from pydantic import BaseModel, Field
+
+from emergentintegrations.llm.chat import LlmChat, UserMessage
+from emergentintegrations.llm.openai.speech_to_text import OpenAISpeechToText
+
+from pypdf import PdfReader
 
 
 ROOT_DIR = Path(__file__).parent
-load_dotenv(ROOT_DIR / '.env')
+load_dotenv(ROOT_DIR / ".env")
 
-# MongoDB connection
-mongo_url = os.environ['MONGO_URL']
+EMERGENT_LLM_KEY = os.environ.get("EMERGENT_LLM_KEY", "")
+CLAUDE_MODEL = "claude-sonnet-4-5-20250929"
+
+mongo_url = os.environ["MONGO_URL"]
 client = AsyncIOMotorClient(mongo_url)
-db = client[os.environ['DB_NAME']]
+db = client[os.environ["DB_NAME"]]
 
-# Create the main app without a prefix
 app = FastAPI()
-
-# Create a router with the /api prefix
 api_router = APIRouter(prefix="/api")
 
 
-# Define Models
-class StatusCheck(BaseModel):
+# ============================= Models =============================
+
+
+class ExerciseSet(BaseModel):
+    weight: float
+    reps: int
+
+
+class Exercise(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    client_name: str
-    timestamp: datetime = Field(default_factory=datetime.utcnow)
+    name: str
+    sets: int = 3
+    reps: str = "8-12"  # range string
 
-class StatusCheckCreate(BaseModel):
-    client_name: str
 
-# Add your routes to the router instead of directly to app
+class SplitDay(BaseModel):
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    day_index: int  # 0..6 (0 = Monday)
+    title: str
+    exercises: List[Exercise] = []
+
+
+class Split(BaseModel):
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    name: str = "My Split"
+    days: List[SplitDay] = []
+    is_active: bool = True
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+
+class WorkoutLog(BaseModel):
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    exercise_id: str
+    exercise_name: str
+    date: str  # YYYY-MM-DD
+    day_of_week: int  # 0..6 (Monday = 0)
+    sets: List[ExerciseSet] = []
+    top_weight: float = 0.0
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+
+class LogCreate(BaseModel):
+    exercise_id: str
+    exercise_name: str
+    date: str
+    sets: List[ExerciseSet]
+
+
+class SplitUpdate(BaseModel):
+    name: Optional[str] = None
+    days: List[SplitDay]
+
+
+class ParseRequest(BaseModel):
+    text: str
+
+
+class SearchRequest(BaseModel):
+    query: str
+
+
+class SummaryRequest(BaseModel):
+    week_start: Optional[str] = None  # YYYY-MM-DD (Monday)
+
+
+# ============================= Helpers =============================
+
+
+def _strip_mongo(doc: dict) -> dict:
+    if doc is None:
+        return doc
+    doc.pop("_id", None)
+    return doc
+
+
+def _today_str() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+def _monday_of(date_str: str) -> str:
+    d = datetime.strptime(date_str, "%Y-%m-%d")
+    return (d - timedelta(days=d.weekday())).strftime("%Y-%m-%d")
+
+
+def _day_index(date_str: str) -> int:
+    d = datetime.strptime(date_str, "%Y-%m-%d")
+    return d.weekday()  # Mon = 0
+
+
+SPLIT_PARSER_SYSTEM = """You are a strict JSON extractor for gym workout splits.
+Output ONLY valid JSON, no prose, no markdown fences. Schema:
+{
+  "name": "string (short title for the split)",
+  "days": [
+    {
+      "day_index": 0,
+      "title": "Day 1 - Chest + Biceps",
+      "exercises": [
+        {"name": "Incline Dumbbell Press", "sets": 2, "reps": "6-10"}
+      ]
+    }
+  ]
+}
+Rules:
+- day_index: 0=Monday, 1=Tuesday, ... 6=Sunday. If the input says "Day 1" map to 0, "Day 2" -> 1, etc.
+- Keep exercise names clean (Title Case, no bullet chars).
+- sets: integer (default 3 if unknown). reps: string range like "8-12" or "10" (default "8-12").
+- Include EVERY exercise mentioned. Do not invent.
+- Return ONLY the JSON object.
+"""
+
+
+async def _claude_parse_split(raw_text: str) -> dict:
+    if not EMERGENT_LLM_KEY:
+        raise HTTPException(500, "EMERGENT_LLM_KEY missing")
+    chat = LlmChat(
+        api_key=EMERGENT_LLM_KEY,
+        session_id=f"split-parse-{uuid.uuid4()}",
+        system_message=SPLIT_PARSER_SYSTEM,
+    ).with_model("anthropic", CLAUDE_MODEL)
+    msg = UserMessage(text=f"Parse this workout split into the JSON schema:\n\n{raw_text}")
+    resp = await chat.send_message(msg)
+    text = resp.strip() if isinstance(resp, str) else str(resp).strip()
+    # Strip code fences if present
+    if text.startswith("```"):
+        text = text.strip("`")
+        if text.lower().startswith("json"):
+            text = text[4:]
+        text = text.strip()
+    # Best-effort JSON extraction
+    try:
+        return json.loads(text)
+    except Exception:
+        start = text.find("{")
+        end = text.rfind("}")
+        if start >= 0 and end > start:
+            return json.loads(text[start : end + 1])
+        raise HTTPException(500, f"Could not parse split JSON: {text[:200]}")
+
+
+def _ensure_full_split(parsed: dict) -> Split:
+    name = parsed.get("name") or "My Split"
+    days_in = parsed.get("days") or []
+    days: List[SplitDay] = []
+    seen_indices = set()
+    for d in days_in:
+        di = int(d.get("day_index", 0))
+        if di in seen_indices:
+            continue
+        seen_indices.add(di)
+        exs = []
+        for ex in d.get("exercises") or []:
+            exs.append(
+                Exercise(
+                    name=str(ex.get("name", "Exercise")).strip(),
+                    sets=int(ex.get("sets") or 3),
+                    reps=str(ex.get("reps") or "8-12"),
+                )
+            )
+        days.append(
+            SplitDay(
+                day_index=di,
+                title=str(d.get("title") or f"Day {di+1}"),
+                exercises=exs,
+            )
+        )
+    days.sort(key=lambda x: x.day_index)
+    return Split(name=name, days=days, is_active=True)
+
+
+# ============================= Routes =============================
+
+
 @api_router.get("/")
 async def root():
-    return {"message": "Hello World"}
+    return {"ok": True, "service": "gainz-log"}
 
-@api_router.post("/status", response_model=StatusCheck)
-async def create_status_check(input: StatusCheckCreate):
-    status_dict = input.dict()
-    status_obj = StatusCheck(**status_dict)
-    _ = await db.status_checks.insert_one(status_obj.dict())
-    return status_obj
 
-@api_router.get("/status", response_model=List[StatusCheck])
-async def get_status_checks():
-    status_checks = await db.status_checks.find().to_list(1000)
-    return [StatusCheck(**status_check) for status_check in status_checks]
+# ---- Split ----
 
-# Include the router in the main app
+
+@api_router.get("/split")
+async def get_active_split():
+    doc = await db.splits.find_one({"is_active": True}, {"_id": 0})
+    return doc  # may be None
+
+
+@api_router.post("/split/parse-text")
+async def parse_split_text(body: ParseRequest):
+    parsed = await _claude_parse_split(body.text)
+    split = _ensure_full_split(parsed)
+    return split.dict()
+
+
+@api_router.post("/split/parse-pdf")
+async def parse_split_pdf(file: UploadFile = File(...)):
+    content = await file.read()
+    with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
+        tmp.write(content)
+        tmp_path = tmp.name
+    try:
+        reader = PdfReader(tmp_path)
+        text = "\n".join((p.extract_text() or "") for p in reader.pages)
+    finally:
+        try:
+            os.remove(tmp_path)
+        except Exception:
+            pass
+    if not text.strip():
+        raise HTTPException(400, "Could not extract text from PDF")
+    parsed = await _claude_parse_split(text)
+    split = _ensure_full_split(parsed)
+    return split.dict()
+
+
+@api_router.post("/split")
+async def save_split(split: Split):
+    # Deactivate any previous, then insert new active
+    await db.splits.update_many({"is_active": True}, {"$set": {"is_active": False}})
+    payload = split.dict()
+    payload["is_active"] = True
+    payload["created_at"] = payload["created_at"].isoformat() if isinstance(payload["created_at"], datetime) else payload["created_at"]
+    await db.splits.insert_one(payload.copy())
+    return _strip_mongo(payload)
+
+
+@api_router.put("/split/{split_id}")
+async def update_split(split_id: str, body: SplitUpdate):
+    update = {"days": [d.dict() for d in body.days]}
+    if body.name:
+        update["name"] = body.name
+    res = await db.splits.update_one({"id": split_id}, {"$set": update})
+    if res.matched_count == 0:
+        raise HTTPException(404, "Split not found")
+    doc = await db.splits.find_one({"id": split_id}, {"_id": 0})
+    return doc
+
+
+# ---- Voice / Transcribe ----
+
+
+@api_router.post("/transcribe")
+async def transcribe_audio(file: UploadFile = File(...)):
+    if not EMERGENT_LLM_KEY:
+        raise HTTPException(500, "EMERGENT_LLM_KEY missing")
+    # Determine extension
+    name = file.filename or "audio.m4a"
+    ext = name.rsplit(".", 1)[-1].lower() if "." in name else "m4a"
+    if ext not in {"mp3", "mp4", "mpeg", "mpga", "m4a", "wav", "webm"}:
+        ext = "m4a"
+    content = await file.read()
+    with tempfile.NamedTemporaryFile(suffix=f".{ext}", delete=False) as tmp:
+        tmp.write(content)
+        tmp_path = tmp.name
+    try:
+        stt = OpenAISpeechToText(api_key=EMERGENT_LLM_KEY)
+        result = await stt.transcribe(file=tmp_path, model="whisper-1", response_format="text")
+        text = result if isinstance(result, str) else getattr(result, "text", str(result))
+    finally:
+        try:
+            os.remove(tmp_path)
+        except Exception:
+            pass
+    return {"text": text}
+
+
+# ---- Exercise AI search ----
+
+
+SEARCH_SYSTEM = """You are an expert strength coach. Given a short query, return a JSON array of up to 8 matching or related exercise names (concise, Title Case, no descriptions, no bullets). Output ONLY a JSON array of strings. Example: ["Barbell Bench Press", "Incline Dumbbell Press"]"""
+
+
+@api_router.post("/exercise/search")
+async def exercise_search(body: SearchRequest):
+    q = body.query.strip()
+    if not q:
+        return {"results": []}
+    if not EMERGENT_LLM_KEY:
+        raise HTTPException(500, "EMERGENT_LLM_KEY missing")
+    chat = LlmChat(
+        api_key=EMERGENT_LLM_KEY,
+        session_id=f"search-{uuid.uuid4()}",
+        system_message=SEARCH_SYSTEM,
+    ).with_model("anthropic", CLAUDE_MODEL)
+    resp = await chat.send_message(UserMessage(text=f"Query: {q}"))
+    text = resp.strip() if isinstance(resp, str) else str(resp).strip()
+    if text.startswith("```"):
+        text = text.strip("`")
+        if text.lower().startswith("json"):
+            text = text[4:]
+        text = text.strip()
+    try:
+        arr = json.loads(text)
+    except Exception:
+        start = text.find("[")
+        end = text.rfind("]")
+        arr = json.loads(text[start : end + 1]) if start >= 0 else []
+    arr = [str(x).strip() for x in arr if str(x).strip()][:8]
+    return {"results": arr}
+
+
+# ---- Logs ----
+
+
+@api_router.post("/logs")
+async def upsert_log(body: LogCreate):
+    top_weight = max((s.weight for s in body.sets), default=0.0)
+    doy = _day_index(body.date)
+    existing = await db.workout_logs.find_one(
+        {"exercise_id": body.exercise_id, "date": body.date}, {"_id": 0}
+    )
+    if existing:
+        update = {
+            "sets": [s.dict() for s in body.sets],
+            "top_weight": top_weight,
+            "exercise_name": body.exercise_name,
+            "day_of_week": doy,
+        }
+        await db.workout_logs.update_one(
+            {"id": existing["id"]}, {"$set": update}
+        )
+        existing.update(update)
+        return existing
+    log = WorkoutLog(
+        exercise_id=body.exercise_id,
+        exercise_name=body.exercise_name,
+        date=body.date,
+        day_of_week=doy,
+        sets=body.sets,
+        top_weight=top_weight,
+    )
+    payload = log.dict()
+    payload["created_at"] = payload["created_at"].isoformat()
+    await db.workout_logs.insert_one(payload.copy())
+    return _strip_mongo(payload)
+
+
+@api_router.delete("/logs/{log_id}")
+async def delete_log(log_id: str):
+    await db.workout_logs.delete_one({"id": log_id})
+    return {"ok": True}
+
+
+@api_router.get("/logs/week")
+async def get_week_logs(week_start: Optional[str] = None):
+    if not week_start:
+        week_start = _monday_of(_today_str())
+    start_d = datetime.strptime(week_start, "%Y-%m-%d")
+    end_d = start_d + timedelta(days=6)
+    end_str = end_d.strftime("%Y-%m-%d")
+    cursor = db.workout_logs.find(
+        {"date": {"$gte": week_start, "$lte": end_str}}, {"_id": 0}
+    )
+    logs = await cursor.to_list(length=2000)
+    return {"week_start": week_start, "logs": logs}
+
+
+# ---- Weekly Summary ----
+
+
+SUMMARY_SYSTEM = """You are a strength coach AI. You will receive a user's gym split + this week's logged weights + last week's logged weights.
+
+For EACH exercise the user trained this week, compare top weight this week vs last week and classify as:
+  - "consistent_increment": weight went up (or first-time positive PR streak)
+  - "slow_progress": weight stayed the same
+  - "lacking": weight dropped or was logged less / inconsistent
+
+Then write a short, motivational overall summary (2-3 sentences max).
+
+Output ONLY valid JSON in this exact schema, no prose:
+{
+  "overall_status": "consistent_increment" | "slow_progress" | "lacking",
+  "overall_summary": "...",
+  "exercises": [
+    {"name": "Bench Press", "status": "consistent_increment", "this_week": 85, "last_week": 80, "note": "Up 5kg, solid PR."}
+  ]
+}
+"""
+
+
+@api_router.post("/summary/weekly")
+async def weekly_summary(body: SummaryRequest):
+    week_start = body.week_start or _monday_of(_today_str())
+    start_d = datetime.strptime(week_start, "%Y-%m-%d")
+    last_start = (start_d - timedelta(days=7)).strftime("%Y-%m-%d")
+    last_end = (start_d - timedelta(days=1)).strftime("%Y-%m-%d")
+    end_str = (start_d + timedelta(days=6)).strftime("%Y-%m-%d")
+
+    this_week = await db.workout_logs.find(
+        {"date": {"$gte": week_start, "$lte": end_str}}, {"_id": 0}
+    ).to_list(2000)
+    last_week = await db.workout_logs.find(
+        {"date": {"$gte": last_start, "$lte": last_end}}, {"_id": 0}
+    ).to_list(2000)
+    split_doc = await db.splits.find_one({"is_active": True}, {"_id": 0})
+
+    # If no logs this week, return empty structure
+    if not this_week:
+        return {
+            "week_start": week_start,
+            "overall_status": "slow_progress",
+            "overall_summary": "No workouts logged this week yet. Log a session to see your progress!",
+            "exercises": [],
+        }
+
+    if not EMERGENT_LLM_KEY:
+        raise HTTPException(500, "EMERGENT_LLM_KEY missing")
+
+    def compact(logs):
+        return [
+            {
+                "name": item.get("exercise_name"),
+                "date": item.get("date"),
+                "top_weight": item.get("top_weight"),
+            }
+            for item in logs
+        ]
+
+    payload = {
+        "split": {
+            "name": (split_doc or {}).get("name"),
+            "days": [
+                {"title": d.get("title"), "exercises": [e.get("name") for e in d.get("exercises", [])]}
+                for d in (split_doc or {}).get("days", [])
+            ],
+        } if split_doc else None,
+        "this_week": compact(this_week),
+        "last_week": compact(last_week),
+    }
+
+    chat = LlmChat(
+        api_key=EMERGENT_LLM_KEY,
+        session_id=f"summary-{uuid.uuid4()}",
+        system_message=SUMMARY_SYSTEM,
+    ).with_model("anthropic", CLAUDE_MODEL)
+    resp = await chat.send_message(
+        UserMessage(text=f"Data:\n{json.dumps(payload, indent=2)}\n\nProduce the JSON summary now.")
+    )
+    text = resp.strip() if isinstance(resp, str) else str(resp).strip()
+    if text.startswith("```"):
+        text = text.strip("`")
+        if text.lower().startswith("json"):
+            text = text[4:]
+        text = text.strip()
+    try:
+        data = json.loads(text)
+    except Exception:
+        start = text.find("{")
+        end = text.rfind("}")
+        data = json.loads(text[start : end + 1]) if start >= 0 else {}
+    data["week_start"] = week_start
+    return data
+
+
+# ============================= App wiring =============================
+
 app.include_router(api_router)
 
 app.add_middleware(
@@ -63,12 +499,9 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-)
+logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+
 
 @app.on_event("shutdown")
 async def shutdown_db_client():
